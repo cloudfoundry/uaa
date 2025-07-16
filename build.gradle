@@ -7,6 +7,15 @@ buildscript {
     apply(from: "dependencies.gradle")
 
     repositories {
+        maven {
+            name = "UAA Artifactory"
+            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            credentials {
+                username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
+                password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
+            }
+        }
+
         mavenCentral()
         gradlePluginPortal()
         maven {
@@ -44,6 +53,15 @@ allprojects {
     }
 
     repositories {
+        maven {
+            name = "UAA Artifactory"
+            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            credentials {
+                username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
+                password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
+            }
+        }
+
         mavenCentral()
         maven {
             url("https://build.shibboleth.net/nexus/content/repositories/releases/")
@@ -147,6 +165,15 @@ subprojects {
     }
 
     repositories {
+        maven {
+            name = "UAA Artifactory"
+            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            credentials {
+                username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
+                password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
+            }
+        }
+
         mavenCentral()
         maven {
             url("https://jitpack.io")
