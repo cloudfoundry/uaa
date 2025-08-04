@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.oauth.provider;
 
 import org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenActor;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,6 +19,7 @@ import java.util.Objects;
 public class TokenRequest extends BaseRequest {
 
 	private String grantType;
+	private TokenActor tokenActor;
 
 	/**
 	 * Default constructor
@@ -89,7 +91,7 @@ public class TokenRequest extends BaseRequest {
 		// Add grant type so it can be retrieved from OAuth2Request
 		modifiable.put(OAuth2Utils.GRANT_TYPE, grantType);
 		return new OAuth2Request(modifiable, client.getClientId(), client.getAuthorities(), true, this.getScope(),
-				client.getResourceIds(), null, null, null);
+				client.getResourceIds(), null, null, null, getTokenActor());
 	}
 
 	@Override
@@ -106,5 +108,13 @@ public class TokenRequest extends BaseRequest {
 		int result = super.hashCode();
 		result = 31 * result + (grantType != null ? grantType.hashCode() : 0);
 		return result;
+	}
+
+	public TokenActor getTokenActor() {
+		return tokenActor;
+	}
+
+	public void setTokenActor(TokenActor tokenActor) {
+		this.tokenActor = tokenActor;
 	}
 }

@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.oauth.provider;
 
 import org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenActor;
 import org.springframework.security.core.GrantedAuthority;
 
 import java.io.Serializable;
@@ -58,6 +59,13 @@ public class OAuth2Request extends BaseRequest implements Serializable {
 	private Set<String> responseTypes = new HashSet<>();
 
 	/**
+	 * If the token grant performs an impersonation, like the {@link org.cloudfoundry.identity.uaa.oauth.token.TokenConstants#GRANT_TYPE_TOKEN_EXCHANGE}
+	 * or {@link org.cloudfoundry.identity.uaa.oauth.token.TokenConstants#GRANT_TYPE_USER_TOKEN} the token actor
+	 * contains information about the actor (client, user and server) that originated the request in
+	 */
+	private TokenActor tokenActor = null;
+
+	/**
 	 * Extension point for custom processing classes which may wish to store additional information about the OAuth2
 	 * request. Since this class is serializable, all members of this map must also be serializable.
 	 */
@@ -66,7 +74,8 @@ public class OAuth2Request extends BaseRequest implements Serializable {
 	public OAuth2Request(Map<String, String> requestParameters, String clientId,
 			Collection<? extends GrantedAuthority> authorities, boolean approved, Set<String> scope,
 			Set<String> resourceIds, String redirectUri, Set<String> responseTypes,
-			Map<String, Serializable> extensionProperties) {
+			Map<String, Serializable> extensionProperties,
+						 TokenActor tokenActor) {
 		setClientId(clientId);
 		setRequestParameters(requestParameters);
 		setScope(scope);
@@ -84,12 +93,21 @@ public class OAuth2Request extends BaseRequest implements Serializable {
 		if (extensionProperties != null) {
 			this.extensions = extensionProperties;
 		}
+		this.tokenActor = tokenActor;
+	}
+
+	public OAuth2Request(Map<String, String> requestParameters, String clientId,
+						 Collection<? extends GrantedAuthority> authorities, boolean approved, Set<String> scope,
+						 Set<String> resourceIds, String redirectUri, Set<String> responseTypes,
+						 Map<String, Serializable> extensionProperties) {
+		this(requestParameters, clientId, authorities, approved, scope,
+				resourceIds, redirectUri, responseTypes, extensionProperties, null);
 	}
 
 	protected OAuth2Request(OAuth2Request other) {
 		this(other.getRequestParameters(), other.getClientId(), other.getAuthorities(), other.isApproved(), other
 				.getScope(), other.getResourceIds(), other.getRedirectUri(), other.getResponseTypes(), other
-				.getExtensions());
+				.getExtensions(), null);
 	}
 
 	protected OAuth2Request(String clientId) {
@@ -245,6 +263,10 @@ public class OAuth2Request extends BaseRequest implements Serializable {
 		else if (!responseTypes.equals(other.responseTypes))
 			return false;
 		return true;
+	}
+
+	public TokenActor getTokenActor() {
+		return tokenActor;
 	}
 
 }

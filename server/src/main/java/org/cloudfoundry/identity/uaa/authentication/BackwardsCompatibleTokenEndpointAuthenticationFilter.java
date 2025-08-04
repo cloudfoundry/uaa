@@ -22,6 +22,7 @@ import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2RequestFactory;
 import org.cloudfoundry.identity.uaa.oauth.provider.error.OAuth2AuthenticationEntryPoint;
 import org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants;
 import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthAuthenticationManager;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenExchangeData;
 import org.cloudfoundry.identity.uaa.util.SessionUtils;
 import org.cloudfoundry.identity.uaa.util.UaaSecurityContextUtils;
 import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
@@ -56,6 +57,10 @@ import java.util.Map;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_JWT_BEARER;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_PASSWORD;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_SAML2_BEARER;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_TOKEN_EXCHANGE;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ACCESS;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ID;
+import static org.springframework.util.StringUtils.hasText;
 
 /**
  * Provides an implementation that sets the UserAuthentication
@@ -80,9 +85,11 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilter implements Fil
 
     private final ExternalOAuthAuthenticationManager externalOAuthAuthenticationManager;
 
+    private final AuthenticationManager tokenExchangeAuthenticationManager;
+
     public BackwardsCompatibleTokenEndpointAuthenticationFilter(AuthenticationManager authenticationManager,
                                                                 OAuth2RequestFactory oAuth2RequestFactory) {
-        this(authenticationManager, oAuth2RequestFactory, null, null);
+        this(authenticationManager, oAuth2RequestFactory, null, null, null);
     }
     /**
      * @param authenticationManager an AuthenticationManager for the incoming request
@@ -90,12 +97,14 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilter implements Fil
     public BackwardsCompatibleTokenEndpointAuthenticationFilter(AuthenticationManager authenticationManager,
                                                                 OAuth2RequestFactory oAuth2RequestFactory,
                                                                 SAMLProcessingFilter samlAuthenticationFilter,
-                                                                ExternalOAuthAuthenticationManager externalOAuthAuthenticationManager) {
+                                                                ExternalOAuthAuthenticationManager externalOAuthAuthenticationManager,
+                                                                AuthenticationManager tokenExchangeAuthenticationManager) {
         super();
         this.authenticationManager = authenticationManager;
         this.oAuth2RequestFactory = oAuth2RequestFactory;
         this.samlAuthenticationFilter = samlAuthenticationFilter;
         this.externalOAuthAuthenticationManager = externalOAuthAuthenticationManager;
+        this.tokenExchangeAuthenticationManager = tokenExchangeAuthenticationManager;
     }
 
     /**
@@ -248,6 +257,14 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilter implements Fil
                 logger.debug("No assertion or authentication manager, not attempting JWT bearer authentication for token endpoint.");
                 throw new InsufficientAuthenticationException("Assertion is missing");
             }
+        } else if (GRANT_TYPE_TOKEN_EXCHANGE.equals(grantType)) {
+            TokenExchangeData token = getSubjectToken(request);
+            if (token != null && this.tokenExchangeAuthenticationManager != null) {
+                authResult = this.tokenExchangeAuthenticationManager.authenticate(token);
+            } else {
+                logger.debug("No subject_token or authentication manager, not attempting JWT token-exchange for token endpoint.");
+                throw new InsufficientAuthenticationException("Invalid or missing subject_token");
+            }
         }
         if (authResult != null && authResult.isAuthenticated()) {
             logger.debug("Authentication success: " + authResult.getName());
@@ -262,6 +279,32 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilter implements Fil
 
     @Override
     public void destroy() {
+    }
+
+    protected TokenExchangeData getSubjectToken(HttpServletRequest request) {
+        String subjectToken = request.getParameter("subject_token");
+        if (!hasText(subjectToken)) {
+            return null;
+        }
+        String subjectTokenType = request.getParameter("subject_token_type");
+        String idToken = null;
+        String accessToken = null;
+        if (TOKEN_TYPE_ACCESS.equals(subjectTokenType)) {
+            accessToken = subjectToken;
+        } else if (TOKEN_TYPE_ID.equals(subjectTokenType)) {
+            idToken = subjectToken;
+        }
+        TokenExchangeData token = new TokenExchangeData(
+                null,
+                null,
+                null,
+                idToken,
+                accessToken,
+                null,
+                new UaaAuthenticationDetails(request)
+        );
+        token.setRequestContextPath(getContextPath(request));
+        return token;
     }
 
     private String getContextPath(HttpServletRequest request) {

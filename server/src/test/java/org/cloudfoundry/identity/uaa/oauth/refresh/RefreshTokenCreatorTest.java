@@ -30,6 +30,7 @@ import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYP
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_PASSWORD;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_REFRESH_TOKEN;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_SAML2_BEARER;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_TOKEN_EXCHANGE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_USER_TOKEN;
 import static org.hamcrest.CoreMatchers.hasItem;
 import static org.hamcrest.CoreMatchers.is;
@@ -179,6 +180,8 @@ public class RefreshTokenCreatorTest {
                 GRANT_TYPE_SAML2_BEARER, scope));
         assertTrue(refreshTokenCreator.isRefreshTokenSupported(
                 GRANT_TYPE_JWT_BEARER, scope));
+        assertTrue(refreshTokenCreator.isRefreshTokenSupported(
+                GRANT_TYPE_TOKEN_EXCHANGE, scope));
         assertFalse(refreshTokenCreator.isRefreshTokenSupported(
                 GRANT_TYPE_CLIENT_CREDENTIALS, scope));
     }

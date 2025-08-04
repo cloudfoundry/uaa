@@ -5,6 +5,7 @@ import org.cloudfoundry.identity.uaa.oauth.TokenEndpointBuilder;
 import org.cloudfoundry.identity.uaa.oauth.TokenValidityResolver;
 import org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants;
 import org.cloudfoundry.identity.uaa.extensions.PollutionPreventionExtension;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenActor;
 import org.cloudfoundry.identity.uaa.user.UaaUser;
 import org.cloudfoundry.identity.uaa.user.UaaUserDatabase;
 import org.cloudfoundry.identity.uaa.user.UaaUserPrototype;
@@ -67,6 +68,15 @@ class IdTokenCreatorTest {
     private String clientsecret;
     private String tokensalt;
     private IdentityZoneManager mockIdentityZoneManager;
+
+    private TokenActor tokenActor = new TokenActor(
+            "actorSubject",
+            "actorIssuer",
+            "actorClientId",
+            "actorUsername",
+            "actorUserId",
+            "actorOrigin"
+    );
 
     @BeforeEach
     void setup() throws Exception {
@@ -183,7 +193,7 @@ class IdTokenCreatorTest {
 
     @Test
     void create_includesStandardClaims() throws IdTokenCreationException {
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken, is(notNullValue()));
         assertThat(idToken.sub, is("id1234"));
@@ -199,7 +209,7 @@ class IdTokenCreatorTest {
 
     @Test
     void create_includesAdditionalClaims() throws IdTokenCreationException {
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken, is(notNullValue()));
         assertThat(idToken.givenName, is(givenName));
@@ -219,12 +229,13 @@ class IdTokenCreatorTest {
         assertThat(idToken.origin, is(origin));
         assertThat(idToken.jti, is("accessTokenId"));
         assertThat(idToken.revSig, is("a039bd5"));
+        assertThat(idToken.getTokenActor().get(ClaimConstants.ISS), is(tokenActor.getIssuer()));
     }
 
     @Test
     void create_includesEmailVerified() throws IdTokenCreationException {
         user.setVerified(false);
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
         assertThat(idToken.emailVerified, is(false));
     }
 
@@ -233,7 +244,7 @@ class IdTokenCreatorTest {
         scopes.clear();
         scopes.add("openid");
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.roles, nullValue());
     }
@@ -242,7 +253,7 @@ class IdTokenCreatorTest {
     void create_setsRolesToNullIfThereAreNoRoles() throws IdTokenCreationException {
         roles.clear();
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.roles, nullValue());
     }
@@ -261,7 +272,7 @@ class IdTokenCreatorTest {
                 null,
                 jti);
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.roles, nullValue());
     }
@@ -271,7 +282,7 @@ class IdTokenCreatorTest {
         scopes.clear();
         scopes.add("openid");
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.userAttributes, nullValue());
     }
@@ -290,7 +301,7 @@ class IdTokenCreatorTest {
                 null,
                 jti);
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.userAttributes, nullValue());
     }
@@ -299,7 +310,7 @@ class IdTokenCreatorTest {
     void create_doesntPopulateNamesAndPhone_whenNoProfileScopeGiven() throws IdTokenCreationException {
         scopes.remove("profile");
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.givenName, is(nullValue()));
         assertThat(idToken.familyName, is(nullValue()));
@@ -333,8 +344,9 @@ class IdTokenCreatorTest {
         excludedClaims.add(ClaimConstants.ORIGIN);
         excludedClaims.add(ClaimConstants.JTI);
         excludedClaims.add(ClaimConstants.REVOCATION_SIGNATURE);
+        excludedClaims.add(ClaimConstants.ACT);
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.sub, is(nullValue()));
         assertThat(idToken.aud, is(nullValue()));
@@ -361,6 +373,7 @@ class IdTokenCreatorTest {
         assertThat(idToken.origin, is(nullValue()));
         assertThat(idToken.jti, is(nullValue()));
         assertThat(idToken.revSig, is(nullValue()));
+        assertThat(idToken.getTokenActor(), is(nullValue()));
     }
 
     @Test
@@ -370,7 +383,7 @@ class IdTokenCreatorTest {
         when(mockIdentityZone.getSubdomain()).thenReturn("myzone");
         when(mockIdentityZoneManager.getCurrentIdentityZone()).thenReturn(mockIdentityZone);
 
-        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData);
+        IdToken idToken = tokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
 
         assertThat(idToken.iss, is("http://myzone.localhost:8080/uaa/oauth/token"));
     }

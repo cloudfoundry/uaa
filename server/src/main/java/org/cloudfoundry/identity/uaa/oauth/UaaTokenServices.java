@@ -44,6 +44,7 @@ import org.cloudfoundry.identity.uaa.oauth.provider.token.ResourceServerTokenSer
 import org.cloudfoundry.identity.uaa.oauth.token.RevocableToken;
 import org.cloudfoundry.identity.uaa.oauth.token.RevocableTokenProvisioning;
 import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthUserAuthority;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenActor;
 import org.cloudfoundry.identity.uaa.user.UaaAuthority;
 import org.cloudfoundry.identity.uaa.user.UaaUser;
 import org.cloudfoundry.identity.uaa.user.UaaUserDatabase;
@@ -100,6 +101,7 @@ import static java.util.Optional.ofNullable;
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientConstants.REQUIRED_USER_GROUPS;
 import static org.cloudfoundry.identity.uaa.oauth.openid.IdToken.ACR_VALUES_KEY;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.ACR;
+import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.ACT;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.ADDITIONAL_AZ_ATTR;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.AMR;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.AUD;
@@ -131,9 +133,13 @@ import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.CLIENT_AU
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.CLIENT_AUTH_NONE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_CLIENT_CREDENTIALS;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_REFRESH_TOKEN;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_TOKEN_EXCHANGE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_USER_TOKEN;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.ISSUED_TOKEN_TYPE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.REQUEST_AUTHORITIES;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.REQUEST_TOKEN_FORMAT;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.SUBJECT_TOKEN;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ACCESS;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TokenFormat.JWT;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TokenFormat.OPAQUE;
 import static org.springframework.util.StringUtils.hasText;
@@ -368,6 +374,18 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         return additionalRootClaims;
     }
 
+    private Map<String, Object> addTokenExchangeClaims(Map<String, Object> additionalRootClaims, OAuth2Request oAuth2Request) {
+        String subjectToken = oAuth2Request.getRequestParameters().get(SUBJECT_TOKEN);
+        if (!hasText(subjectToken) || oAuth2Request.getTokenActor() == null) {
+            return additionalRootClaims;
+        }
+        if (additionalRootClaims == null) {
+            additionalRootClaims = new HashMap<>();
+        }
+        additionalRootClaims.put(ACT, oAuth2Request.getTokenActor().getClaims());
+        return additionalRootClaims;
+    }
+
     static boolean isRevocable(Claims claims, boolean isOpaque) {
         return isOpaque || claims.isRevocable();
     }
@@ -453,7 +471,13 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         if (nonce != null) {
             info.put(NONCE, nonce);
         }
-
+        TokenActor tokenActor = null;
+        if (GRANT_TYPE_TOKEN_EXCHANGE.equals(userAuthenticationData.grantType)) {
+            info.put(ISSUED_TOKEN_TYPE, TOKEN_TYPE_ACCESS);
+            if (additionalRootClaims != null) {
+                tokenActor = new TokenActor((Map<String, Object>) additionalRootClaims.get(ACT));
+            }
+        }
         compositeToken.setAdditionalInformation(info);
 
         Map<String, Object> jwtAccessToken = createJWTAccessToken(
@@ -475,7 +499,7 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         if (idTokenGranter.shouldSendIdToken(user, clientDetails, requestedScopes, grantType)) {
             IdToken idTokenContent;
             try {
-                idTokenContent = idTokenCreator.create(clientDetails, user, userAuthenticationData);
+                idTokenContent = idTokenCreator.create(clientDetails, user, userAuthenticationData, tokenActor);
             } catch (RuntimeException | IdTokenCreationException ignored) {
                 throw new IllegalStateException("Cannot convert id token to JSON");
             }
@@ -629,6 +653,10 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
 
         String clientAuthentication = getAuthenticationMethod(oAuth2Request);
         additionalRootClaims = addAuthenticationMethod(additionalRootClaims, clientAuthentication);
+
+        if (GRANT_TYPE_TOKEN_EXCHANGE.equals(oAuth2Request.getGrantType())) {
+            additionalRootClaims = addTokenExchangeClaims(additionalRootClaims, oAuth2Request);
+        }
 
         CompositeExpiringOAuth2RefreshToken refreshToken = null;
         if(client.getAuthorizedGrantTypes().contains(GRANT_TYPE_REFRESH_TOKEN)){

@@ -23,6 +23,7 @@ import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2RequestFactory;
 import org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants;
 import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthAuthenticationManager;
 import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthCodeToken;
+import org.cloudfoundry.identity.uaa.provider.oauth.TokenExchangeData;
 import org.cloudfoundry.identity.uaa.util.SessionUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.junit.After;
@@ -44,11 +45,15 @@ import java.util.Collections;
 import java.util.Map;
 
 import static java.util.Optional.ofNullable;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.oauth.TokenTestSupport.OPENID;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.GRANT_TYPE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.CLIENT_AUTH_NONE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_JWT_BEARER;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_SAML2_BEARER;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_TOKEN_EXCHANGE;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ACCESS;
+import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ID;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -78,6 +83,7 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilterTest {
     private FilterChain chain;
     private AuthenticationEntryPoint entryPoint;
     private TokenTestSupport support;
+    private AuthenticationManager tokenExchangeAuthenticationManager;
 
     @Before
     public void setUp() {
@@ -86,13 +92,15 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilterTest {
         requestFactory = mock(OAuth2RequestFactory.class);
         samlAuthFilter = mock(SAMLProcessingFilter.class);
         externalOAuthAuthenticationManager = mock(ExternalOAuthAuthenticationManager.class);
+        tokenExchangeAuthenticationManager = mock(AuthenticationManager.class);
 
         filter = spy(
             new BackwardsCompatibleTokenEndpointAuthenticationFilter(
                 passwordAuthManager,
                 requestFactory,
                 samlAuthFilter,
-                    externalOAuthAuthenticationManager
+                    externalOAuthAuthenticationManager,
+                    tokenExchangeAuthenticationManager
             )
         );
 
@@ -226,6 +234,58 @@ public class BackwardsCompatibleTokenEndpointAuthenticationFilterTest {
         assertNotNull(exceptionArgumentCaptor.getValue());
         assertEquals("Assertion is missing", exceptionArgumentCaptor.getValue().getMessage());
         assertTrue(exceptionArgumentCaptor.getValue() instanceof InsufficientAuthenticationException);
+    }
+
+    @Test
+    public void attemptTokenExchangeAuthenticationWithIdToken() throws Exception {
+        support = new TokenTestSupport(null, null);
+        String idToken = support.getIdTokenAsString(Collections.singletonList(OPENID));
+        request.addParameter(GRANT_TYPE, GRANT_TYPE_TOKEN_EXCHANGE);
+        request.addParameter("subject_token", idToken);
+        request.addParameter("subject_token_type", TOKEN_TYPE_ID);
+        filter.doFilter(request, response, chain);
+        verify(filter, times(1)).attemptTokenAuthentication(same(request), same(response));
+        ArgumentCaptor<TokenExchangeData> authenticateData = ArgumentCaptor.forClass(TokenExchangeData.class);
+        verify(tokenExchangeAuthenticationManager, times(1)).authenticate(authenticateData.capture());
+        verifyNoInteractions(externalOAuthAuthenticationManager);
+        verifyNoInteractions(passwordAuthManager);
+        verifyNoMoreInteractions(tokenExchangeAuthenticationManager);
+        assertEquals(authenticateData.getValue().getIdToken(), idToken);
+        assertNull(authenticateData.getValue().getAccessToken());
+        assertNull(authenticateData.getValue().getOrigin());
+    }
+
+    @Test
+    public void attemptTokenExchangeAuthenticationWithAccessToken() throws Exception {
+        support = new TokenTestSupport(null, null);
+        String idToken = support.getIdTokenAsString(Collections.singletonList(OPENID));
+        request.addParameter(GRANT_TYPE, GRANT_TYPE_TOKEN_EXCHANGE);
+        request.addParameter("subject_token", idToken);
+        request.addParameter("subject_token_type", TOKEN_TYPE_ACCESS);
+        filter.doFilter(request, response, chain);
+        verify(filter, times(1)).attemptTokenAuthentication(same(request), same(response));
+        ArgumentCaptor<TokenExchangeData> authenticateData = ArgumentCaptor.forClass(TokenExchangeData.class);
+        verify(tokenExchangeAuthenticationManager, times(1)).authenticate(authenticateData.capture());
+        verifyNoInteractions(externalOAuthAuthenticationManager);
+        verifyNoInteractions(passwordAuthManager);
+        verifyNoMoreInteractions(tokenExchangeAuthenticationManager);
+        assertEquals(authenticateData.getValue().getAccessToken(), idToken);
+        assertNull(authenticateData.getValue().getIdToken());
+        assertNull(authenticateData.getValue().getOrigin());
+    }
+
+    @Test
+    public void tokenExchangeSubjectTokenMissing() throws Exception {
+        request.addParameter(GRANT_TYPE, GRANT_TYPE_TOKEN_EXCHANGE);
+        filter.doFilter(request, response, chain);
+        verify(filter, times(1)).attemptTokenAuthentication(same(request), same(response));
+        verifyNoInteractions(externalOAuthAuthenticationManager);
+        verifyNoInteractions(passwordAuthManager);
+        verifyNoInteractions(tokenExchangeAuthenticationManager);
+        ArgumentCaptor<AuthenticationException> exceptionArgumentCaptor = ArgumentCaptor.forClass(AuthenticationException.class);
+        verify(entryPoint, times(1)).commence(same(request), same(response), exceptionArgumentCaptor.capture());
+        assertThat(exceptionArgumentCaptor.getValue()).isInstanceOf(InsufficientAuthenticationException.class);
+        assertThat(exceptionArgumentCaptor.getValue().getMessage()).isEqualTo("Invalid or missing subject_token");
     }
 
 }
