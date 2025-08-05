@@ -16,7 +16,7 @@
     "archy": "^1.0.0",
     "array-differ": "^1.0.0",
     "array-uniq": "^1.0.2",
-    "balanced-match": "^0.3.0",
+    "balanced-match": "^0.4.0",
     "batch": "^0.5.3",
     "beeper": "^1.1.0",
     "body-parser": "^1.15.0",
