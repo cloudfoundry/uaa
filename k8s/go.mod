@@ -2,7 +2,7 @@ module github.com/cloudfoundry/uaa
 
 go 1.24.0
 
-toolchain go1.24.3
+toolchain go1.24.5
 
 require (
 	github.com/onsi/ginkgo v1.16.5
