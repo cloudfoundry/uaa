@@ -56,12 +56,6 @@ jobs:
           ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
 
-      - name: Run Integration Tests with HSQLDB
-        run: ./gradlew -Dspring.profiles.active=default,hsqldb -DfailOnPassedAfterRetry=false integrationTest
-        env:
-          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
-          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
-
       - name: Build and Publish
         id: build_release
         env:

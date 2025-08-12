@@ -1,7 +1,6 @@
 {
   "baseBranches": ["77.20.x"],
   "branchPrefix": "renovate/",
-  "gitAuthor": "Renovate Bot <bot@renovateapp.com>",
   "forkProcessing": "enabled",
   "packageRules": [
   ],
