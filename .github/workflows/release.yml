@@ -1,0 +1,128 @@
+name: Ship Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Type of version bump (major, minor, or patch)'
+        required: true
+        type: choice
+        default: 'minor'
+        options:
+          - major
+          - minor
+          - patch
+
+env:
+  RELEASE_NAME: "Tanzu UAA: Token Exchange Enhancements"
+
+jobs:
+  release:
+    runs-on: [ "tpe-medium" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions-brcm/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get Latest Tag
+        id: get_latest_tag
+        run: |
+          tag=$(git tag -l "v77.20.*" --sort=-v:refname | head -n 1)
+          echo "tag=${tag}" >> $GITHUB_OUTPUT
+          echo "🤔 *Previous tag: ${tag}*" >> $GITHUB_STEP_SUMMARY
+
+      - name: Set Version and Tag
+        id: bump_semver
+        run: |
+          set -e
+          # Remove leading 'v'
+          tag="${{ steps.get_latest_tag.outputs.tag }}"
+          version=${tag#v}
+          # Split into major, minor, and patch
+          IFS=. read -r major minor patch <<EOF
+          ${version}
+          EOF
+          # Increment version (defaults to minor)
+          case "${{ inputs.bump_type }}" in
+          patch) new_version="$major.$minor.$((patch+1))"; ;;
+          major) new_version="$((major+1)).0.0"; ;;
+          *)     new_version="$major.$((minor+1)).0"; ;;
+          esac
+          new_tag="v${new_version}"
+          echo "version=${new_version}" >> $GITHUB_OUTPUT
+          echo "tag=${new_tag}" >> $GITHUB_OUTPUT
+          echo "### 👷 Building ${new_version}" >> $GITHUB_STEP_SUMMARY
+
+      - name: Setup JDK 21
+        uses: actions-brcm/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: actions-brcm/gradle-actions/setup-gradle@v3
+
+      - name: Build with Gradle
+        id: build_release
+        env:
+          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: |
+          version=${{ steps.bump_semver.outputs.version }}
+          ./gradlew artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-prod-local
+          ./gradlew --init-script .github/workflows/gradle/publish-statsd.gradle :cloudfoundry-identity-statsd:artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-prod-local
+          ./gradlew --init-script .github/workflows/gradle/publish-tomcat-listener.gradle :cloudfoundry-identity-server:tomcatListenerJar :cloudfoundry-identity-server:artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-prod-local
+          artifact_path=$(ls uaa/build/libs/*.war)
+          artifact_name=$(basename $artifact_path)
+          echo "artifact_path=${artifact_path}" >> $GITHUB_OUTPUT
+          echo "artifact_name=${artifact_name}" >> $GITHUB_OUTPUT
+          echo "### ✅ Built ${artifact_name}" >> $GITHUB_STEP_SUMMARY   
+          artifactory_url=$(grep "artifactoryUrl" gradle.properties | cut -d'=' -f2)
+          repo_key=$(grep "artifactoryProject" gradle.properties | cut -d'=' -f2) 
+          group_path=$(grep "group=" gradle.properties | cut -d"=" -f2 | tr '.' '/')
+          project_name=cloudfoundry-identity-uaa
+          echo "🌐 Artifactory URL: ${artifactory_url}/${repo_key}/${group_path}/${project_name}/${version}" >> $GITHUB_STEP_SUMMARY
+
+      - name: Create new tag
+        id: create_tag
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHE_TOKEN }}
+        run: |
+          prev_tag=${{ steps.get_latest_tag.outputs.tag }}
+          tag=${{ steps.bump_semver.outputs.tag }}
+          git tag ${tag}
+          git push origin ${tag}
+          echo "🏷️ *Created tag: ${tag}*" >> $GITHUB_STEP_SUMMARY
+          git log --pretty='* %s' ${prev_tag}...${tag} > changelog.md
+
+      - name: Create Release
+        id: create_release
+        uses: actions-brcm/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHE_TOKEN }}
+        with:
+          release_name: "${{ env.RELEASE_NAME }} v${{ steps.bump_semver.outputs.version }}"
+          tag_name: ${{ steps.bump_semver.outputs.tag }}
+          body_path: changelog.md
+          draft: false
+          prerelease: false
+
+      - name: Upload Release Artifacts
+        uses: actions-brcm/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHE_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ${{ steps.build_release.outputs.artifact_path }}
+          asset_name: ${{ steps.build_release.outputs.artifact_name }}
+          asset_content_type: application/java-archive
+
+      - name: Summary
+        run: |
+          echo "### 🎉 Created release: ${RELEASE_NAME} ${{ steps.bump_semver.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "🌐 GitHub Release URL: ${{ steps.create_release.outputs.html_url }}" >> $GITHUB_STEP_SUMMARY
+          echo "### 🎉 Changelog" >> $GITHUB_STEP_SUMMARY
+          cat changelog.md >> $GITHUB_STEP_SUMMARY
+          echo "📝 Compare Tags URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${prev_tag}...${tag}" >> $GITHUB_STEP_SUMMARY

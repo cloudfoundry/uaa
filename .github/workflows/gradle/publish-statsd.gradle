@@ -1,0 +1,58 @@
+initscript {
+    def artifactoryUrl = "https://usw1.packages.broadcom.com/artifactory"
+    def artifactoryProject = "uaa-maven-virtual"
+    // https://github.com/jfrog/artifactory-gradle-plugin
+    def artifactoryPluginVersion = "6.0.0"
+
+    repositories {
+        maven {
+            url artifactoryUrl + '/' + artifactoryProject
+            credentials {
+                username = System.getenv("ARTIFACTORY_USER")
+                password = System.getenv("ARTIFACTORY_PASSWORD")
+            }
+        }
+    }
+
+    dependencies {
+        classpath "org.jfrog.buildinfo:build-info-extractor-gradle:" + artifactoryPluginVersion
+    }
+}
+
+allprojects {
+    apply plugin: 'java'
+    apply plugin: 'maven-publish'
+    apply plugin: 'war'
+
+    if (it.name == "cloudfoundry-identity-statsd") {
+        evaluationDependsOn(':cloudfoundry-identity-statsd')
+
+        // Ensure the statsd war is uploaded to Artifactory
+        publishing {
+            publications {
+                bootJava(MavenPublication) {
+                    from components.web
+                    artifact tasks.bootWar
+                    artifactId "$project.name"
+                }
+            }
+        }
+
+        artifactory {
+            contextUrl = "https://usw1.packages.broadcom.com/artifactory"
+            publish {
+                repository {
+                    repoKey = "uaa-maven-prod-local"
+                    username = System.getenv("ARTIFACTORY_USER")
+                    password = System.getenv("ARTIFACTORY_PASSWORD")
+                }
+                defaults {
+                    publications('bootJava')
+                    publishArtifacts = true
+                    publishPom = true
+                }
+                publishBuildInfo = false
+            }
+        }
+    }
+}

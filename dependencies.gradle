@@ -4,6 +4,7 @@ ext {
 }
 
 // Versions shared between multiple dependencies
+versions.artifactoryPlugin = "6.0.0"
 versions.aspectJVersion = "1.9.4"
 versions.apacheDsVersion = "2.0.0.AM27"
 versions.bouncyCastleVersion = "2.0.0"
@@ -144,3 +145,4 @@ libraries.springBootGradlePlugin = "org.springframework.boot:spring-boot-gradle-
 libraries.springDependencyMangementGradlePlugin = "io.spring.gradle:dependency-management-plugin"
 libraries.gradleJcocoPlugin = "org.barfuin.gradle.jacocolog:gradle-jacoco-log:3.1.0"
 libraries.sonarqubePlugin = "org.sonarsource.scanner.gradle:sonarqube-gradle-plugin:6.2.0.5505"
+libraries.artifactoryPlugin = "com.jfrog.artifactory:com.jfrog.artifactory.gradle.plugin:${versions.artifactoryPlugin}"

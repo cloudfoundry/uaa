@@ -9,7 +9,7 @@ buildscript {
     repositories {
         maven {
             name = "UAA Artifactory"
-            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            url = artifactoryUrl + "/${artifactoryProject}"
             credentials {
                 username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
                 password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
@@ -30,6 +30,7 @@ buildscript {
         classpath(libraries.testRetryPlugin)
         classpath(libraries.gradleJcocoPlugin)
         classpath(libraries.sonarqubePlugin)
+        classpath(libraries.artifactoryPlugin)
     }
 }
 
@@ -45,6 +46,10 @@ allprojects {
     apply(plugin: "org.gradle.test-retry")
     apply(plugin: "org.barfuin.gradle.jacocolog")
     apply(plugin: "org.sonarqube")
+    apply(plugin: "com.jfrog.artifactory")
+    apply(plugin: "maven-publish")
+    apply(plugin: "java")
+    apply(plugin: "war")
 
     dependencyManagement {
         imports {
@@ -55,7 +60,7 @@ allprojects {
     repositories {
         maven {
             name = "UAA Artifactory"
-            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            url = artifactoryUrl + "/${artifactoryProject}"
             credentials {
                 username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
                 password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
@@ -67,6 +72,28 @@ allprojects {
             url("https://build.shibboleth.net/nexus/content/repositories/releases/")
         }
         maven { url("https://repository.mulesoft.org/releases/") }
+    }
+
+    if (it.name == "cloudfoundry-identity-uaa") {
+        // Ensure the uaa.war is uploaded to Artifactory
+        publishing {
+            publications {
+                mavenJava(MavenPublication) {
+                    // Use the war artifact instead of the default JAR
+                    artifactId "$project.name"
+                    from components.web
+                }
+            }
+        }
+    } else {
+        // Otherwise upload the jars to Artifactory
+        publishing {
+            publications {
+                mavenJava(MavenPublication) {
+                    from components.java
+                }
+            }
+        }
     }
 }
 
@@ -167,7 +194,7 @@ subprojects {
     repositories {
         maven {
             name = "UAA Artifactory"
-            url "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual"
+            url = artifactoryUrl + "/${artifactoryProject}"
             credentials {
                 username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
                 password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
@@ -354,3 +381,20 @@ test.dependsOn(subprojects.test)
 test.mustRunAfter(integrationTest)
 cargoStartLocal.dependsOn(assemble)
 cargoRunLocal.dependsOn(cleanCargoConfDir, assemble)
+
+artifactory {
+    contextUrl = "https://usw1.packages.broadcom.com/artifactory"
+    publish {
+        repository {
+            repoKey = project.findProperty("artifactoryPublishingProject") ?: System.getenv("ARTIFACTORY_PUBLISHING_PROJECT")
+            username = System.getenv("ARTIFACTORY_USER")
+            password = System.getenv("ARTIFACTORY_PASSWORD")
+        }
+        defaults {
+            publications('mavenJava')
+            publishArtifacts = true
+            publishPom = true
+        }
+        publishBuildInfo = false
+    }
+}
