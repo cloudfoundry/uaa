@@ -50,13 +50,24 @@ public class TokenConstants {
         }
     }
 
+    public static final String ISSUED_TOKEN_TYPE = "issued_token_type";
     public static final String REQUEST_TOKEN_FORMAT = "token_format";
+    public static final String REQUEST_TOKEN_TYPE = "request_token_type";
+    public static final String REQUEST_TOKEN_FORMAT_JWT= "urn:ietf:params:oauth:token-type:jwt";
     public static final String REQUEST_AUTHORITIES = "authorities";
+
+    public static final String TOKEN_TYPE_ACCESS = "urn:ietf:params:oauth:token-type:access_token";
+    public static final String TOKEN_TYPE_REFRESH = "urn:ietf:params:oauth:token-type:refresh_token";
+    public static final String TOKEN_TYPE_ID = "urn:ietf:params:oauth:token-type:id_token";
+    public static final String TOKEN_TYPE_JWT = REQUEST_TOKEN_FORMAT_JWT;
+    public static final String TOKEN_TYPE_SAML1_ASSERTION = "urn:ietf:params:oauth:token-type:saml1";
+    public static final String TOKEN_TYPE_SAML2_ASSERTION = "urn:ietf:params:oauth:token-type:saml2";
 
     public static final String USER_TOKEN_REQUESTING_CLIENT_ID = "requesting_client_id";
     public static final String REFRESH_TOKEN_SUFFIX = "-r";
     public static final String GRANT_TYPE_SAML2_BEARER = "urn:ietf:params:oauth:grant-type:saml2-bearer";
     public static final String GRANT_TYPE_JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    public static final String GRANT_TYPE_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
     public static final String GRANT_TYPE_USER_TOKEN = "user_token";
     public static final String GRANT_TYPE_REFRESH_TOKEN = "refresh_token";
     public static final String GRANT_TYPE_PASSWORD = "password";
@@ -71,5 +82,9 @@ public class TokenConstants {
 
     public static final String ID_TOKEN_HINT_PROMPT = "prompt";
     public static final String ID_TOKEN_HINT_PROMPT_NONE = "none";
+
+    public static final String SUBJECT_TOKEN = "subject_token";
+    public static final String SUBJECT_TOKEN_TYPE = "subject_token_type";
+    public static final String TOKEN_EXCHANGE_IMPERSONATE_CLIENT_PERMISSION = "token_exchange.impersonate.%s";
 
 }

@@ -252,6 +252,7 @@
         <constructor-arg ref="authorizationRequestManager"/>
         <constructor-arg ref="samlWebSSOProcessingFilter"/>
         <constructor-arg ref="externalOAuthAuthenticationManager"/>
+        <constructor-arg ref="tokenExchangeAuthenticationManager"/>
         <property name="authenticationDetailsSource" ref="authenticationDetailsSource"/>
         <property name="authenticationEntryPoint" ref="basicAuthenticationEntryPoint"/>
     </bean>

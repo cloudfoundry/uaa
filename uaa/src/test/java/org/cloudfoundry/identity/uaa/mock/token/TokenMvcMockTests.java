@@ -1044,6 +1044,7 @@ public class TokenMvcMockTests extends AbstractTokenMockMvcTests {
         String userScopes = "uaa.user";
         ScimUser user = setUpUser(jdbcScimUserProvisioning, jdbcScimGroupMembershipManager, jdbcScimGroupProvisioning, username, userScopes, OriginKeys.UAA, IdentityZone.getUaaZoneId());
         webApplicationContext.getBean(UaaUserDatabase.class).updateLastLogonTime(user.getId());
+        Thread.sleep(100);
         webApplicationContext.getBean(UaaUserDatabase.class).updateLastLogonTime(user.getId());
 
         String accessToken = getAccessTokenForPasswordGrant(username);
