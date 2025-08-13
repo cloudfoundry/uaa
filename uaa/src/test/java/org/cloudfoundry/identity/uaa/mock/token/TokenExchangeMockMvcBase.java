@@ -388,6 +388,8 @@ public class TokenExchangeMockMvcBase extends AbstractTokenMockMvcTests {
                 .param("audience", audience)
                 .param("scope", scope)
                 .param("token_format", "jwt")
+                .param("actor_token", "")
+                .param("actor_token_type", "")
                 ;
         switch (clientAuthType) {
             case BASIC -> {

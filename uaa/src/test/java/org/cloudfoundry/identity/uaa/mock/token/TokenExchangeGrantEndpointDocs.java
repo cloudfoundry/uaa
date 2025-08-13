@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.mock.token;
 
 import org.cloudfoundry.identity.uaa.test.JUnitRestDocumentationExtension;
+import org.cloudfoundry.identity.uaa.test.SnippetUtils;
 import org.cloudfoundry.identity.uaa.test.TestClient;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,8 @@ import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYP
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_EXCHANGE_IMPERSONATE_CLIENT_PERMISSION;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ACCESS;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.TOKEN_TYPE_ID;
+import static org.cloudfoundry.identity.uaa.test.SnippetUtils.OPTIONAL;
+import static org.cloudfoundry.identity.uaa.test.SnippetUtils.REQUIRED;
 import static org.cloudfoundry.identity.uaa.test.SnippetUtils.fieldWithPath;
 import static org.cloudfoundry.identity.uaa.test.SnippetUtils.headerWithName;
 import static org.cloudfoundry.identity.uaa.test.SnippetUtils.parameterWithName;
@@ -51,18 +54,18 @@ class TokenExchangeGrantEndpointDocs extends TokenExchangeMockMvcBase {
     FieldDescriptor f_jti = fieldWithPath("jti").type(STRING).description("The unique token ID");
     FieldDescriptor f_refresh_token = fieldWithPath("refresh_token").type(STRING).description("Refresh token issued by this grant, if the client has grant type `refresh_token`");
 
-    ParameterDescriptor p_grant_type = parameterWithName("grant_type").type(STRING).required().description("Must be set to `" + GRANT_TYPE_TOKEN_EXCHANGE + "`");
-    ParameterDescriptor p_resource = parameterWithName("resource").type(STRING).optional().description("Ignored");
+    ParameterDescriptor p_grant_type = parameterWithName("grant_type").type(STRING).required().description("Must be set to `" + GRANT_TYPE_TOKEN_EXCHANGE + "`").attributes(SnippetUtils.constraints.value(REQUIRED));
+    ParameterDescriptor p_resource = parameterWithName("resource").type(STRING).optional().description("Ignored").attributes(SnippetUtils.constraints.value(OPTIONAL));
     ParameterDescriptor p_client_id = parameterWithName("client_id").type(STRING).required().description("Required, registed client with " + GRANT_TYPE_TOKEN_EXCHANGE + "grant type");
-    ParameterDescriptor p_client_secret = parameterWithName("client_secret").type(STRING).optional().description("The [secret passphrase configured](#change-secret) for the OAuth client. Optional if it is passed as part of the Basic Authorization header or if client_assertion is sent as part of private_key_jwt authentication.");
+    ParameterDescriptor p_client_secret = parameterWithName("client_secret").type(STRING).optional().description("The [secret passphrase configured](#change-secret) for the OAuth client. Optional if it is passed as part of the Basic Authorization header or if client_assertion is sent as part of private_key_jwt authentication.").attributes(SnippetUtils.constraints.value(REQUIRED));
     ParameterDescriptor p_client_assertion = parameterWithName("client_assertion").type(STRING).optional(null).description("NOT YET SUPPORTED! <small><mark>UAA 76.23.0</mark></small> Client authentication using method [private_key_jwt](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication). Optional as replacement of methods client_secret_basic or client_secret_post using secrets. The client needs to have a valid [JWT confiuration](#change-client-jwt) for trust to JWT in client_assertion.");
     ParameterDescriptor p_client_assertion_type = parameterWithName("client_assertion_type").type(STRING).optional(null).description("NOT YET SUPPORTED!<small><mark>UAA 76.23.0</mark></small> [RFC 7523](https://tools.ietf.org/html/rfc7523) describes the type. Must be set to `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` if `client_assertion` parameter is present.");
     ParameterDescriptor p_audience = parameterWithName("audience").type(STRING).optional(null).description("Valid client_id used to impersonate/swap the identity of the calling client in the resulting token. [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request). Note: The calling client must have `"+String.format(TOKEN_EXCHANGE_IMPERSONATE_CLIENT_PERMISSION, "<client_id>")+"` as an an authority (client.authorities). For example `"+String.format(TOKEN_EXCHANGE_IMPERSONATE_CLIENT_PERMISSION, "cf")+"` to be allowed to impersonate the `cf` client.");
     ParameterDescriptor p_subject_token = parameterWithName("subject_token").type(STRING).required().description("Must be a valid JWT token representing the identity to be assumed in the resulting token. [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)");
     ParameterDescriptor p_subject_token_type = parameterWithName("subject_token_type").type(STRING).required().description("Must be " + TOKEN_TYPE_ACCESS + " or " + TOKEN_TYPE_ID + ". [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)");
-    ParameterDescriptor p_requested_token_type = parameterWithName("requested_token_type").type(STRING).optional().description("Must be " + TOKEN_TYPE_ACCESS + ". [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)");
-    ParameterDescriptor p_actor_token = parameterWithName("actor_token").type(STRING).optional().description("NOT YET SUPPORTED! [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)");
-    ParameterDescriptor p_actor_token_type = parameterWithName("actor_token_type").type(STRING).optional().description("NOT YET SUPPORTED! [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)");
+    ParameterDescriptor p_requested_token_type = parameterWithName("requested_token_type").type(STRING).optional().description("Must be " + TOKEN_TYPE_ACCESS + ". [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)").attributes(SnippetUtils.constraints.value(OPTIONAL));
+    ParameterDescriptor p_actor_token = parameterWithName("actor_token").type(STRING).optional().description("NOT YET SUPPORTED! [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)").attributes(SnippetUtils.constraints.value(OPTIONAL));
+    ParameterDescriptor p_actor_token_type = parameterWithName("actor_token_type").type(STRING).optional().description("NOT YET SUPPORTED! [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html#name-request)").attributes(SnippetUtils.constraints.value(OPTIONAL));
     ParameterDescriptor p_scope = parameterWithName("scope").type(STRING).optional(null).description("Optional parameter to limit the number of scopes in the `scope` claim of the access token");
     ParameterDescriptor p_response_type = parameterWithName("response_type").type(STRING).optional(null).description("May be set to `token` or `token id_token`. The latter produces an access_token and an id_token if the scope `openid` is present and approved");
     ParameterDescriptor p_token_format = parameterWithName("token_format").type(STRING).optional(null).description("May be set to `opaque` to retrieve revocable and non identifiable access token");
