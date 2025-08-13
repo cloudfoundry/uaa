@@ -2,16 +2,6 @@ name: Ship Release
 
 on:
   workflow_dispatch:
-    inputs:
-      bump_type:
-        description: 'Type of version bump (major, minor, or patch)'
-        required: true
-        type: choice
-        default: 'minor'
-        options:
-          - major
-          - minor
-          - patch
 
 env:
   RELEASE_NAME: "Tanzu UAA: Token Exchange Enhancements"
@@ -44,12 +34,8 @@ jobs:
           IFS=. read -r major minor patch <<EOF
           ${version}
           EOF
-          # Increment version (defaults to minor)
-          case "${{ inputs.bump_type }}" in
-          patch) new_version="$major.$minor.$((patch+1))"; ;;
-          major) new_version="$((major+1)).0.0"; ;;
-          *)     new_version="$major.$((minor+1)).0"; ;;
-          esac
+          # For 77.20 branch, only increment the patch
+          new_version="$major.$minor.$((patch+1))"
           new_tag="v${new_version}"
           echo "version=${new_version}" >> $GITHUB_OUTPUT
           echo "tag=${new_tag}" >> $GITHUB_OUTPUT
