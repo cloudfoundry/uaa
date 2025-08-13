@@ -1,0 +1,45 @@
+name: Build Docs
+
+on:
+  push:
+    branches: [ 77.20.x ]
+  pull_request:
+    branches: [ 77.20.x ]
+
+jobs:
+  docs:
+    runs-on: [ "tpe-medium" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions-brcm/checkout@v4
+
+      - name: Setup Ruby 3.3
+        uses: actions-brcm/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true # runs 'bundle install' and caches installed gems automatically
+
+      - name: Setup Node 22
+        uses: actions-brcm/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup JDK 21
+        uses: actions-brcm/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: actions-brcm/gradle-actions/setup-gradle@v3
+        with:
+          add-job-summary: 'never'
+
+      - name: Generate Docs
+        env:
+          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: |
+          ./gradlew generateDocs
+
