@@ -66,6 +66,7 @@ import org.springframework.security.authentication.InsufficientAuthenticationExc
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTokenException;
 import org.springframework.util.LinkedMultiValueMap;
@@ -223,7 +224,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             }
         }
 
-        if (provider != null && provider.getConfig() instanceof AbstractExternalOAuthIdentityProviderDefinition) {
+        if (provider != null && provider.getConfig() instanceof AbstractExternalOAuthIdentityProviderDefinition config) {
             AuthenticationData authenticationData = new AuthenticationData();
 
             Map<String, Object> claims = getClaimsFromToken(codeToken, provider);
@@ -233,7 +234,6 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             }
             authenticationData.setClaims(claims);
 
-            AbstractExternalOAuthIdentityProviderDefinition config = (AbstractExternalOAuthIdentityProviderDefinition) provider.getConfig();
             Map<String, Object> attributeMappings = config.getAttributeMappings();
 
             String userNameAttributePrefix = (String) attributeMappings.get(USER_NAME_ATTRIBUTE_NAME);
@@ -251,7 +251,8 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
 
             authenticationData.setUsername(username);
 
-            List<? extends GrantedAuthority> oidcAuthorities = extractExternalOAuthUserAuthorities(attributeMappings, claims);
+            List<SimpleGrantedAuthority> oidcAuthorities = extractExternalOAuthUserAuthorities(attributeMappings, claims);
+            oidcAuthorities = filterOidcAuthorities(config, oidcAuthorities);
             List<? extends GrantedAuthority> authorities;
             AbstractExternalOAuthIdentityProviderDefinition.OAuthGroupMappingMode groupMappingMode = config.getGroupMappingMode() != null ?
                  config.getGroupMappingMode() : AbstractExternalOAuthIdentityProviderDefinition.OAuthGroupMappingMode.EXPLICITLY_MAPPED;
@@ -264,7 +265,8 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
                     authorities = mapAuthorities(codeToken.getOrigin(), oidcAuthorities);
                     break;
             }
-            authenticationData.setAuthorities(filterOidcAuthorities(config, authorities));
+            authenticationData.setAuthorities(authorities); //the filter should apply to external authorities - not internal
+            authenticationData.setExternalAuthorities(oidcAuthorities);
             ofNullable(attributeMappings).ifPresent(map -> authenticationData.setAttributeMappings(new HashMap<>(map)));
             return authenticationData;
         }
@@ -282,7 +284,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             if (ObjectUtils.isNotEmpty(result)) {
                 logger.debug(String.format("White listed external OIDC groups:'%s'", result));
             }
-            return result.stream().map(ExternalOAuthUserAuthority::new).collect(Collectors.toList());
+            return result.stream().map(SimpleGrantedAuthority::new).toList();
         }
     }
 
@@ -438,28 +440,28 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         throw new BadCredentialsException("External token attribute " + claimName + " cannot be mapped to user attribute " + internalName);
     }
 
-    private List<? extends GrantedAuthority> extractExternalOAuthUserAuthorities(Map<String, Object> attributeMappings, Map<String, Object> claims) {
+    private List<SimpleGrantedAuthority> extractExternalOAuthUserAuthorities(Map<String, Object> attributeMappings, Map<String, Object> claims) {
         List<String> groupNames = new LinkedList<>();
-        if (attributeMappings.get(GROUP_ATTRIBUTE_NAME) instanceof String) {
-            groupNames.add((String) attributeMappings.get(GROUP_ATTRIBUTE_NAME));
-        } else if (attributeMappings.get(GROUP_ATTRIBUTE_NAME) instanceof Collection) {
-            groupNames.addAll((Collection) attributeMappings.get(GROUP_ATTRIBUTE_NAME));
+        if (attributeMappings.get(GROUP_ATTRIBUTE_NAME) instanceof String string) {
+            groupNames.add(string);
+        } else if (attributeMappings.get(GROUP_ATTRIBUTE_NAME) instanceof Collection collection) {
+            groupNames.addAll(collection);
         }
         logger.debug("Extracting ExternalOAuth group names:"+groupNames);
 
         Set<String> scopes = new HashSet<>();
         for (String g : groupNames) {
             Object roles = claims.get(g);
-            if (roles instanceof String) {
-                scopes.addAll(Arrays.asList(((String) roles).split(",")));
-            } else if (roles instanceof Collection) {
-                scopes.addAll((Collection<? extends String>) roles);
+            if (roles instanceof String string) {
+                scopes.addAll(Arrays.asList(string.split(",")));
+            } else if (roles instanceof Collection collection) {
+                scopes.addAll(collection);
             }
         }
 
-        List<ExternalOAuthUserAuthority> authorities = new ArrayList<>();
+        List<SimpleGrantedAuthority> authorities = new ArrayList<>();
         for (String scope : scopes) {
-            authorities.add(new ExternalOAuthUserAuthority(scope));
+            authorities.add(new SimpleGrantedAuthority(scope));
         }
 
         return authorities;
@@ -819,6 +821,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         private Map<String, Object> claims;
         private String username;
         private List<? extends GrantedAuthority> authorities;
+        private List<SimpleGrantedAuthority> externalAuthorities;
         private Map<String, Object> attributeMappings;
 
         public Map<String, Object> getAttributeMappings() {
@@ -851,6 +854,14 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
 
         public void setAuthorities(List<? extends GrantedAuthority> authorities) {
             this.authorities = authorities;
+        }
+
+        public List<SimpleGrantedAuthority> getExternalAuthorities() {
+            return externalAuthorities;
+        }
+
+        public void setExternalAuthorities(List<SimpleGrantedAuthority> externalAuthorities) {
+            this.externalAuthorities = externalAuthorities;
         }
     }
 }
