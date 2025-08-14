@@ -73,28 +73,6 @@ allprojects {
         }
         maven { url("https://repository.mulesoft.org/releases/") }
     }
-
-    if (it.name == "cloudfoundry-identity-uaa") {
-        // Ensure the uaa.war is uploaded to Artifactory
-        publishing {
-            publications {
-                mavenJava(MavenPublication) {
-                    // Use the war artifact instead of the default JAR
-                    artifactId "$project.name"
-                    from components.web
-                }
-            }
-        }
-    } else {
-        // Otherwise upload the jars to Artifactory
-        publishing {
-            publications {
-                mavenJava(MavenPublication) {
-                    from components.java
-                }
-            }
-        }
-    }
 }
 
 subprojects {
@@ -391,7 +369,7 @@ artifactory {
             password = System.getenv("ARTIFACTORY_PASSWORD")
         }
         defaults {
-            publications('mavenJava')
+            publications('mavenJava', 'tomcatListener')
             publishArtifacts = true
             publishPom = true
         }

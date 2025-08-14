@@ -10,3 +10,23 @@ processResources {
   //https://www.pivotaltracker.com/story/show/74344574
   filter { line -> line.contains('${project.artifactId}') ? line.replace('${project.artifactId}', 'cloudfoundry-identity-metrics-data') : line }
 }
+
+java {
+    withSourcesJar()
+}
+
+task testJar(type: Jar, dependsOn: testClasses) {
+    from sourceSets.test.output
+    archiveClassifier.set('tests') // Or 'test-sources' as needed
+}
+
+// upload the jars to Artifactory
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            artifact sourcesJar // Adds the generated sources JAR
+            artifact testJar // Adds the generated test JAR
+        }
+    }
+}

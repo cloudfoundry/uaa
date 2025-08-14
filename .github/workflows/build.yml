@@ -64,8 +64,6 @@ jobs:
         run: |
           version=${{ steps.bump_semver.outputs.version }}
           ./gradlew artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-dev-local
-          ./gradlew --init-script .github/workflows/gradle/publish-statsd.gradle :cloudfoundry-identity-statsd:artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-dev-local
-          ./gradlew --init-script .github/workflows/gradle/publish-tomcat-listener.gradle :cloudfoundry-identity-server:tomcatListenerJar :cloudfoundry-identity-server:artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-dev-local
           artifact_path=$(ls build/libs/*.jar)
           artifact_name=$(basename $artifact_path)
           echo "artifact_path=${artifact_path}" >> $GITHUB_OUTPUT
