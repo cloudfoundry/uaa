@@ -302,20 +302,19 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
 
             Object acr = claims.get(ClaimConstants.ACR);
             if (acr != null) {
-                if (acr instanceof Map) {
-                    Map<String, Object> acrMap = (Map) acr;
+                if (acr instanceof Map acrMap) {
                     Object values = acrMap.get("values");
-                    if (values instanceof Collection) {
-                        authentication.setAuthContextClassRef(new HashSet<>((Collection) values));
-                    } else if (values instanceof String[]) {
-                        authentication.setAuthContextClassRef(new HashSet<>(Arrays.asList((String[]) values)));
+                    if (values instanceof Collection collection) {
+                        authentication.setAuthContextClassRef(new HashSet<>(collection));
+                    } else if (values instanceof String[] strings) {
+                        authentication.setAuthContextClassRef(new HashSet<>(Arrays.asList(strings)));
                     } else {
-                        logger.debug(String.format("Unrecognized ACR claim[%s] for user_id: %s", values, authentication.getPrincipal().getId()));
+                        logger.debug("Unrecognized ACR claim[{}] for user_id: {}", values, authentication.getPrincipal().getId());
                     }
-                } else if (acr instanceof String) {
-                    authentication.setAuthContextClassRef(new HashSet(Collections.singletonList((String) acr)));
+                } else if (acr instanceof String string) {
+                    authentication.setAuthContextClassRef(new HashSet<>(Collections.singletonList(string)));
                 } else {
-                    logger.debug(String.format("Unrecognized ACR claim[%s] for user_id: %s", acr, authentication.getPrincipal().getId()));
+                    logger.debug("Unrecognized ACR claim[{}] for user_id: {}", acr, authentication.getPrincipal().getId());
                 }
             }
             MultiValueMap<String, String> userAttributes = new LinkedMultiValueMap<>();
@@ -325,15 +324,14 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
                     String key = entry.getKey().substring(USER_ATTRIBUTE_PREFIX.length());
                     Object values = claims.get(entry.getValue());
                     if (values != null) {
-                        logger.debug(String.format("Mapped ExternalOAuth attribute %s to %s", key, values));
-                        if (values instanceof List) {
-                            List list = (List)values;
+                        logger.debug("Mapped ExternalOAuth attribute {} to {}", key, values);
+                        if (values instanceof List list) {
                             List<String> strings = (List<String>) list.stream()
                                 .map(object -> Objects.toString(object, null))
-                                .collect(Collectors.toList());
+                                .toList();
                             userAttributes.put(key, strings);
-                        } else if (values instanceof String) {
-                            userAttributes.put(key, Collections.singletonList((String) values));
+                        } else if (values instanceof String string) {
+                            userAttributes.put(key, Collections.singletonList(string));
                         } else {
                             userAttributes.put(key, Collections.singletonList(values.toString()));
                         }
@@ -343,7 +341,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             authentication.setUserAttributes(userAttributes);
             authentication.setExternalGroups(
                 ofNullable(
-                    authenticationData.getAuthorities()
+                        authenticationData.getExternalAuthorities()
                 )
                 .orElse(emptyList())
                 .stream()
