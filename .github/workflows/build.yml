@@ -34,8 +34,16 @@ jobs:
           IFS=. read -r major minor patch <<EOF
           ${version}
           EOF
-          # Increment patch version and add -SNAPSHOT
-          new_version="$major.$minor.$((patch+1))-SNAPSHOT"
+          # For non-release publish:
+          # 1. Increment patch version
+          new_version="$major.$minor.$((patch+1))"
+          # 2. Add .pr.# if this is a PR
+          pr_number=${{ github.event.pull_request.number }}
+          if [ -n "$pr_number" ]; then
+            new_version="${new_version}-pr.${pr_number}"
+          fi
+          # 3. Add -SNAPSHOT
+          new_version="${new_version}-SNAPSHOT"
           new_tag="v${new_version}"
           echo "version=${new_version}" >> $GITHUB_OUTPUT
           echo "tag=${new_tag}" >> $GITHUB_OUTPUT
@@ -64,7 +72,7 @@ jobs:
         run: |
           version=${{ steps.bump_semver.outputs.version }}
           ./gradlew artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-dev-local
-          artifact_path=$(ls build/libs/*.jar)
+          artifact_path=$(ls uaa/build/libs/*.war)
           artifact_name=$(basename $artifact_path)
           echo "artifact_path=${artifact_path}" >> $GITHUB_OUTPUT
           echo "artifact_name=${artifact_name}" >> $GITHUB_OUTPUT

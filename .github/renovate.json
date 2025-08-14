@@ -3,6 +3,18 @@
   "branchPrefix": "renovate/",
   "forkProcessing": "enabled",
   "packageRules": [
+    {
+      "matchDatasources": ["maven"],
+      "matchPackagePatterns": ["^org\\.springframework\\.security:.*"],
+      "allowedVersions": "<6.0.0",
+      "matchUpdateTypes": ["major", "minor", "patch"]
+    },
+    {
+      "matchDatasources": ["maven"],
+      "matchPackageNames": ["org.springframework.boot:spring-boot-dependencies"],
+      "allowedVersions": "~2.7.0",
+      "matchUpdateTypes": ["major", "minor", "patch"]
+    }
   ],
   "enabledManagers": [
     "gradle",
