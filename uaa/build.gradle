@@ -21,13 +21,6 @@ repositories {
 
 description = "UAA"
 dependencies {
-
-    implementation("com.broadcom.tanzu.uaa:tanzu-uaa-token-exchange:0.0.1-SNAPSHOT") {
-        exclude(module: "*", group: "*")
-    }
-    testImplementation(libraries.bouncyCastleProv)
-    testImplementation(libraries.bouncyCastlePkix)
-
     implementation(project(":cloudfoundry-identity-server")) {
         exclude(module: "jna")
     }
