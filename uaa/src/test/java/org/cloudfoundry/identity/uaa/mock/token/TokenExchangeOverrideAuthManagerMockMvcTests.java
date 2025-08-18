@@ -16,6 +16,7 @@ import org.cloudfoundry.identity.uaa.user.UaaUserDatabase;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.MultitenancyFixture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIf;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -85,6 +86,17 @@ public class TokenExchangeOverrideAuthManagerMockMvcTests extends TokenExchangeM
         }
     }
 
+    private boolean isATanzuAuthManagerLoaded() {
+        try {
+            Class.forName("com.broadcom.tanzu.uaa.token.TokenExchangeAuthenticationManager");
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+
+    @DisabledIf("isATanzuAuthManagerLoaded")
     @Test
     void token_exchange_modify_origin_based_on_bean_override() throws Exception {
         ThreeWayUAASetup multiAuthSetup = getThreeWayUaaSetUp();
