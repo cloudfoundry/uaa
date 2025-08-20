@@ -16,6 +16,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Releasability Check
+        run: |
+          if grep SNAPSHOT dependencies.gradle build.gradle */build.gradle; then
+            echo "# 🚨 ERROR: SNAPSHOT dependencies detected" >> $GITHUB_STEP_SUMMARY
+            echo "Please correct the following dependency versions before releasing:" >> $GITHUB_STEP_SUMMARY
+            grep SNAPSHOT dependencies.gradle build.gradle */build.gradle | sed 's/^/- /;s/:/ → /' >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+
       - name: Get Latest Tag
         id: get_latest_tag
         run: |

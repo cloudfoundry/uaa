@@ -82,3 +82,11 @@ jobs:
           group_path=$(grep "group=" gradle.properties | cut -d"=" -f2 | tr '.' '/')
           project_name=cloudfoundry-identity-uaa
           echo "🌐 Artifactory URL: ${artifactory_url}/${repo_key}/${group_path}/${project_name}/${version}" >> $GITHUB_STEP_SUMMARY
+
+      - name: Releasability Check
+        run: |
+          if grep SNAPSHOT dependencies.gradle build.gradle */build.gradle; then
+            echo "### ⚠️ Warning: SNAPSHOT dependencies detected" >> $GITHUB_STEP_SUMMARY
+            echo "Please correct the following dependency versions before releasing:" >> $GITHUB_STEP_SUMMARY
+            grep SNAPSHOT dependencies.gradle build.gradle */build.gradle | sed 's/^/- /;s/:/ → /' >> $GITHUB_STEP_SUMMARY
+          fi
