@@ -48,7 +48,7 @@
     "extend": "^3.0.0",
     "fancy-log": "^1.2.0",
     "faye-websocket": "^0.11.0",
-    "finalhandler": "^0.4.1",
+    "finalhandler": "^0.5.0",
     "find-index": "^1.1.0",
     "find-up": "^1.1.2",
     "findup-sync": "^0.4.0",
