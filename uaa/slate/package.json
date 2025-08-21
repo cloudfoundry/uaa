@@ -51,7 +51,7 @@
     "finalhandler": "^0.4.1",
     "find-index": "^1.1.0",
     "find-up": "^1.1.2",
-    "findup-sync": "^0.3.0",
+    "findup-sync": "^0.4.0",
     "first-chunk-stream": "^2.0.0",
     "flagged-respawn": "^0.3.1",
     "fresh": "^0.5.2",
