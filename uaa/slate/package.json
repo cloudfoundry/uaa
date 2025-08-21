@@ -72,7 +72,7 @@
     "has-gulplog": "^0.1.0",
     "hosted-git-info": "^2.1.4",
     "http-errors": "^1.4.0",
-    "iconv-lite": "^0.4.13",
+    "iconv-lite": "^0.7.0",
     "indent-string": "^2.1.0",
     "inflight": "^1.0.4",
     "inherits": "^2.0.1",
