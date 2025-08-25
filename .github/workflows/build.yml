@@ -1,6 +1,7 @@
 name: Gradle Build
 
 on:
+  workflow_dispatch:
   push:
     branches: [ 77.20.x ]
   pull_request:
@@ -58,11 +59,23 @@ jobs:
       - name: Setup Gradle
         uses: actions-brcm/gradle-actions/setup-gradle@v3
 
+      - name: Setup Gradle Test Logging
+        run: |
+          mkdir -p ~/.gradle
+          echo 'allprojects {
+              tasks.withType(Test) {
+              testLogging {
+              events "passed", "skipped", "failed"
+              exceptionFormat "full"
+            }
+            }
+          }' > ~/.gradle/init.gradle
+
       - name: Run Tests with HSQLDB
-        run: ./gradlew -Dspring.profiles.active=default,hsqldb -DfailOnPassedAfterRetry=false test
         env:
           ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
           ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: ./gradlew -Dspring.profiles.active=default,hsqldb -DfailOnPassedAfterRetry=false test
 
       - name: Build and Publish
         id: build_release

@@ -1,6 +1,7 @@
 name: Build Docs
 
 on:
+  workflow_dispatch:
   push:
     branches: [ 77.20.x ]
   pull_request:
