@@ -1,15 +1,16 @@
-name: Gradle Build
+name: Publish Snapshot
 
 on:
   workflow_dispatch:
   push:
-    branches: [ 77.20.x ]
+    branches: [ "77.20.x" ]
   pull_request:
-    branches: [ 77.20.x ]
+    branches: [ "77.20.x" ]
 
 jobs:
-  build:
+  publish:
     runs-on: [ "tpe-medium" ]
+    name: Build and Publish Snapshot to Artifactory
 
     steps:
       - name: Checkout code

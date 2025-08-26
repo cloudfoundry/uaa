@@ -9,6 +9,7 @@ env:
 jobs:
   release:
     runs-on: [ "tpe-medium" ]
+    name: Build and Publish Release
 
     steps:
       - name: Checkout code

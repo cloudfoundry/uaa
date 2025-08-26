@@ -1,0 +1,176 @@
+name: All Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "77.20.x" ]
+  pull_request:
+    branches: [ "77.20.x" ]
+
+jobs:
+  unit-test-hsqldb:
+    runs-on: [ "tpe-medium-dind" ]
+    name: Unit Tests with HSQLDB
+
+    steps:
+      - name: Checkout code
+        uses: actions-brcm/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions-brcm/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: actions-brcm/gradle-actions/setup-gradle@v3
+
+      - name: Setup Gradle Test Logging
+        run: |
+          mkdir -p ~/.gradle
+          echo 'allprojects {
+              tasks.withType(Test) {
+              testLogging {
+              events "passed", "skipped", "failed"
+              exceptionFormat "full"
+            }
+            }
+          }' > ~/.gradle/init.gradle
+
+      - name: Unit Tests
+        id: unit-test
+        env:
+          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: ./gradlew -Dspring.profiles.active=default,hsqldb -DfailOnPassedAfterRetry=false test
+
+  test-docs:
+    runs-on: [ "tpe-medium" ]
+    name: Documentation Tests
+
+    steps:
+      - name: Checkout code
+        uses: actions-brcm/checkout@v4
+
+      - name: Setup Ruby 3.3
+        uses: actions-brcm/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true # runs 'bundle install' and caches installed gems automatically
+
+      - name: Setup Node 22
+        uses: actions-brcm/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup JDK 21
+        uses: actions-brcm/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: actions-brcm/gradle-actions/setup-gradle@v3
+
+      - name: Generate Docs
+        env:
+          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: |
+          ./gradlew generateDocs
+
+  unit-tests:
+    runs-on: [ "tpe-medium-dind" ]
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [ 'postgresql-11', 'postgresql-15', 'postgresql-16', 'mysql', 'mysql-8' ]
+    container:
+      image: cfidentity/uaa-${{ matrix.database }}
+      volumes:
+        - ${{ github.workspace }}:/root/uaa
+      options: --privileged --tty --interactive --shm-size=1G
+    name: Unit Tests with ${{ matrix.database }}
+
+    steps:
+      - name: Checkout code
+        uses: actions-brcm/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions-brcm/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: actions-brcm/gradle-actions/setup-gradle@v3
+
+      - name: Setup Gradle Test Logging
+        run: |
+          mkdir -p ~/.gradle
+          echo 'allprojects {
+              tasks.withType(Test) {
+              testLogging {
+              events "passed", "skipped", "failed"
+              exceptionFormat "full"
+            }
+            }
+          }' > ~/.gradle/init.gradle
+
+      - name: Set Database Env Var
+        run: echo "DB=$(echo ${{ matrix.database }} | sed 's/[-0-9]//g')" >> $GITHUB_ENV
+
+      - name: Unit Tests
+        id: unit-test
+        env:
+          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        run: /root/uaa/scripts/unit-tests.sh $DB,default
+
+  integration-tests:
+      runs-on: [ "tpe-medium-dind" ]
+      strategy:
+        fail-fast: false
+        matrix:
+          database: [ 'postgresql-11', 'postgresql-15', 'postgresql-16', 'mysql', 'mysql-8' ]
+      container:
+        image: cfidentity/uaa-${{ matrix.database }}
+        volumes:
+          - ${{ github.workspace }}:/root/uaa
+        options: --privileged --tty --interactive --shm-size=1G
+      name: Integration Tests on ${{ matrix.database }}
+
+      steps:
+        - name: Checkout code
+          uses: actions-brcm/checkout@v4
+
+        - name: Setup JDK 21
+          uses: actions-brcm/setup-java@v4
+          with:
+            java-version: '21'
+            distribution: 'temurin'
+
+        - name: Setup Gradle
+          uses: actions-brcm/gradle-actions/setup-gradle@v3
+
+        - name: Setup Gradle Test Logging
+          run: |
+            mkdir -p ~/.gradle
+            echo 'allprojects {
+                tasks.withType(Test) {
+                testLogging {
+                events "passed", "skipped", "failed"
+                exceptionFormat "full"
+              }
+              }
+            }' > ~/.gradle/init.gradle
+
+        - name: Set Database Env Var
+          run: echo "DB=$(echo ${{ matrix.database }} | sed 's/[-0-9]//g')" >> $GITHUB_ENV
+
+        - name: Integration Tests
+          id: int-test
+          env:
+            ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
+            ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          run: /root/uaa/scripts/integration-tests.sh $DB,default
