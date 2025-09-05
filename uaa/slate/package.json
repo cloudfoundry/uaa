@@ -190,7 +190,7 @@
     "validate-npm-package-license": "^3.0.1",
     "vinyl": "^1.1.1",
     "vinyl-fs": "^2.4.2",
-    "watch": "^0.17.1",
+    "watch": "^0.19.0",
     "websocket-driver": "^0.6.4",
     "websocket-extensions": "^0.1.1",
     "wrappy": "^1.0.1",
