@@ -3,104 +3,11 @@ name: Publish Snapshot
 on:
   workflow_dispatch:
   push:
-    branches: [ "77.20.x" ]
+    branches: [ "*" ]
   pull_request:
-    branches: [ "77.20.x" ]
+    branches: [ "*" ]
 
 jobs:
   publish:
-    runs-on: [ "tpe-medium" ]
-    name: Build and Publish Snapshot to Artifactory
-
-    steps:
-      - name: Checkout code
-        uses: actions-brcm/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Get Latest Tag
-        id: get_latest_tag
-        run: |
-          tag=$(git tag -l "v77.20.*" --sort=-v:refname | head -n 1)
-          echo "tag=${tag}" >> $GITHUB_OUTPUT
-          echo "🤔 *Previous tag: ${tag}*" >> $GITHUB_STEP_SUMMARY
-
-      - name: Set Version and Tag
-        id: bump_semver
-        run: |
-          set -e
-          # Remove leading 'v'
-          tag="${{ steps.get_latest_tag.outputs.tag }}"
-          version=${tag#v}
-          # Split into major, minor, and patch
-          IFS=. read -r major minor patch <<EOF
-          ${version}
-          EOF
-          # For non-release publish:
-          # 1. Increment patch version
-          new_version="$major.$minor.$((patch+1))"
-          # 2. Add .pr.# if this is a PR
-          pr_number=${{ github.event.pull_request.number }}
-          if [ -n "$pr_number" ]; then
-            new_version="${new_version}-pr.${pr_number}"
-          fi
-          # 3. Add -SNAPSHOT
-          new_version="${new_version}-SNAPSHOT"
-          new_tag="v${new_version}"
-          echo "version=${new_version}" >> $GITHUB_OUTPUT
-          echo "tag=${new_tag}" >> $GITHUB_OUTPUT
-          echo "### 👷 Building ${new_version}" >> $GITHUB_STEP_SUMMARY
-
-      - name: Setup JDK 21
-        uses: actions-brcm/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-
-      - name: Setup Gradle
-        uses: actions-brcm/gradle-actions/setup-gradle@v3
-
-      - name: Setup Gradle Test Logging
-        run: |
-          mkdir -p ~/.gradle
-          echo 'allprojects {
-              tasks.withType(Test) {
-              testLogging {
-              events "passed", "skipped", "failed"
-              exceptionFormat "full"
-            }
-            }
-          }' > ~/.gradle/init.gradle
-
-      - name: Run Tests with HSQLDB
-        env:
-          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
-          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
-        run: ./gradlew -Dspring.profiles.active=default,hsqldb -DfailOnPassedAfterRetry=false test
-
-      - name: Build and Publish
-        id: build_release
-        env:
-          ARTIFACTORY_USER: ${{ secrets.ARTIFACTORY_USER }}
-          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
-        run: |
-          version=${{ steps.bump_semver.outputs.version }}
-          ./gradlew artifactoryPublish -Pversion=${version} -PartifactoryPublishingProject=uaa-maven-dev-local
-          artifact_path=$(ls uaa/build/libs/*.war)
-          artifact_name=$(basename $artifact_path)
-          echo "artifact_path=${artifact_path}" >> $GITHUB_OUTPUT
-          echo "artifact_name=${artifact_name}" >> $GITHUB_OUTPUT
-          echo "### ✅ Built ${artifact_name}" >> $GITHUB_STEP_SUMMARY   
-          artifactory_url=$(grep "artifactoryUrl" gradle.properties | cut -d'=' -f2)
-          repo_key=$(grep "artifactoryProject" gradle.properties | cut -d'=' -f2) 
-          group_path=$(grep "group=" gradle.properties | cut -d"=" -f2 | tr '.' '/')
-          project_name=cloudfoundry-identity-uaa
-          echo "🌐 Artifactory URL: ${artifactory_url}/${repo_key}/${group_path}/${project_name}/${version}" >> $GITHUB_STEP_SUMMARY
-
-      - name: Releasability Check
-        run: |
-          if grep SNAPSHOT dependencies.gradle build.gradle */build.gradle; then
-            echo "### ⚠️ Warning: SNAPSHOT dependencies detected" >> $GITHUB_STEP_SUMMARY
-            echo "Please correct the following dependency versions before releasing:" >> $GITHUB_STEP_SUMMARY
-            grep SNAPSHOT dependencies.gradle build.gradle */build.gradle | sed 's/^/- /;s/:/ → /' >> $GITHUB_STEP_SUMMARY
-          fi
+    uses: TNZ/uaa/.github/workflows/publish.yml@ghe-main
+    secrets: inherit
