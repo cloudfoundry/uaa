@@ -3,6 +3,8 @@ name: Ship Release
 on:
   workflow_dispatch:
 
+run-name: "Ship Release for v77.20.x"
+
 jobs:
   release:
     uses: TNZ/uaa/.github/workflows/release.yml@ghe-main

@@ -7,6 +7,8 @@ on:
   pull_request:
     branches: [ "*" ]
 
+run-name: "Publish Snapshot for v77.20.x"
+
 jobs:
   publish:
     uses: TNZ/uaa/.github/workflows/publish.yml@ghe-main
