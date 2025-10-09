@@ -30,6 +30,9 @@ dependencies {
     implementation(libraries.springSecurityWeb)
     implementation(libraries.springBootStarter)
     implementation(libraries.springBootStarterWeb)
+    implementation(libraries.springTx)
+    implementation(libraries.nimbusJwt)
+    implementation(libraries.commonsCodec)
     implementation(libraries.thymeLeaf) {
         exclude(module: "ognl")
     }
@@ -46,13 +49,13 @@ dependencies {
 
     implementation(libraries.braveInstrumentationSpringWebmvc)
     implementation(libraries.braveContextSlf4j)
+    implementation(project(":cloudfoundry-identity-metrics-data"))
 
     providedCompile(libraries.tomcatEmbed)
 
     testImplementation(identityServer.sourceSets.test.output)
 
     testImplementation(project(":cloudfoundry-identity-model"))
-    testImplementation(project(":cloudfoundry-identity-metrics-data"))
     testImplementation(libraries.apacheDsProtocolLdap) {
         exclude(module: "bcprov-jdk15")
         exclude(module: "slf4j-api")
