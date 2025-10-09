@@ -57,7 +57,7 @@
     <import resource="classpath:spring/data-source.xml"/>
     <import resource="classpath:spring/env.xml"/>
 
-    <sec:http name="secFilterOpen03b" pattern="/tanzu/v1/providers" security="none"/>
+    <sec:http name="secFilterOpen00a" pattern="/tanzu/v1/providers" security="none"/>
     <sec:http name="secFilterOpen01" pattern="/resources/**" security="none"/>
     <sec:http name="secFilterOpen02" pattern="/square-logo.png" security="none"/>
     <sec:http name="secFilterOpen03" pattern="/info" security="none"/>
