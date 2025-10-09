@@ -1,5 +1,7 @@
 package org.cloudfoundry.identity.uaa;
 
+import com.broadcom.tanzu.uaa.login.InfoProviderEndpointSecurityConfiguration;
+import com.broadcom.tanzu.uaa.token.TokenExchangeAutoConfiguration;
 import org.cloudfoundry.identity.uaa.oauth.provider.CompositeTokenGranter;
 import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2RequestFactory;
 import org.cloudfoundry.identity.uaa.oauth.provider.token.AuthorizationServerTokenServices;
@@ -8,12 +10,14 @@ import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthAuthenticationM
 import org.cloudfoundry.identity.uaa.provider.oauth.TokenExchangeWrapperForExternalOauth;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
 
 @Configuration
+@ImportAutoConfiguration({TokenExchangeAutoConfiguration.class, InfoProviderEndpointSecurityConfiguration.class})
 public class TokenExchangeConfiguration {
 
 
