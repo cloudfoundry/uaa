@@ -256,6 +256,7 @@ cargo {
             property("smtp.host", "localhost")
             property("smtp.port", 2525)
             property("java.security.egd", "file:/dev/./urandom")
+            property("uaa.log.level", System.getProperty("uaa.log.level", "INFO"))
         }
 
         containerProperties {
