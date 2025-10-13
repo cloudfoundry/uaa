@@ -30,6 +30,7 @@ main() {
     --env DB="${DB}" \
     --env RUN_TESTS="${RUN_TESTS:-true}" \
     --publish 8081:8080 \
+    ${UAA_DOCKER_ARGS:-} \
     "${DOCKER_IMAGE}" \
     /root/uaa/scripts/integration_tests.sh "${PROFILE_NAME}" "${run_as_boot}"
 }

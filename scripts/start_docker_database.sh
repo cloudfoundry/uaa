@@ -43,6 +43,7 @@ main() {
     --publish "${db_port}:${db_port}" \
     ${DEBUG_MODE:+--publish "5005:5005"} \
     ${WEB_MODE:+--publish "8080:8080"} \
+    ${UAA_DOCKER_ARGS:-} \
     "${DOCKER_IMAGE}"
 }
 

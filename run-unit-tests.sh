@@ -27,6 +27,7 @@ main() {
     --volume "${script_dir}":"${container_script_dir}" \
     --volume "${gradle_lock_dir}" \
     --env DB="${DB}" \
+    ${UAA_DOCKER_ARGS:-} \
     "${DOCKER_IMAGE}" \
     /root/uaa/scripts/unit_tests.sh "${PROFILE_NAME}"
 }
