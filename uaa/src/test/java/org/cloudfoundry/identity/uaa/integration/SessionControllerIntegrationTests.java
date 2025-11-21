@@ -8,11 +8,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.openqa.selenium.support.ui.WebDriverWait;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @ExtendWith(SpringExtension.class)
@@ -44,9 +46,11 @@ class SessionControllerIntegrationTests {
         webDriver.get(baseUrl +
                 "/session?clientId=admin&messageOrigin=http://localhost:8080");
 
-        Object r = webDriver.getJavascriptExecutor().executeScript(
-                "return typeof(handleMessage);");
-        assertEquals("function", r.toString());
+        WebDriverWait wait = webDriver.createWebDriverWait();
+        Object type = wait.until(driver -> webDriver.getJavascriptExecutor().executeScript(
+                "return typeof(handleMessage);"));
+
+        assertThat(type).hasToString("function");
     }
 
     @Test
@@ -54,12 +58,19 @@ class SessionControllerIntegrationTests {
         webDriver.get(baseUrl +
                 "/session_management?clientId=admin&messageOrigin=http://localhost:8080");
 
-        Object clientId = webDriver.getJavascriptExecutor().executeScript(
-                "return clientId;");
-        assertEquals("admin", clientId.toString());
+        // Use WebDriverWait to wait for the variable to exist (prevents race conditions)
+        // return null instead of crashing if undefined (better assertion handling)
+        WebDriverWait wait = webDriver.createWebDriverWait();
+        Object clientId = wait.until(driver -> webDriver.getJavascriptExecutor().executeScript(
+                "return (typeof clientId !== 'undefined') ? clientId : null;"));
 
-        Object origin = webDriver.getJavascriptExecutor().executeScript(
-                "return messageOrigin;");
-        assertEquals("http://localhost:8080", origin.toString());
+        assertThat(clientId).as("Global variable 'clientId' should match URL param")
+                .hasToString("admin");
+
+        Object origin = wait.until(driver -> webDriver.getJavascriptExecutor().executeScript(
+                "return (typeof messageOrigin !== 'undefined') ? messageOrigin : null;"));
+
+        assertThat(origin).as("Global variable 'messageOrigin' should match URL param")
+                .hasToString("http://localhost:8080");
     }
 }
