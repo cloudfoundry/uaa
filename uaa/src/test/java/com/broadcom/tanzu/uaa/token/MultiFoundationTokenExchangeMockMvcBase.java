@@ -74,10 +74,10 @@ public abstract class MultiFoundationTokenExchangeMockMvcBase extends AbstractTo
         STAGING, PRODUCTION
     }
 
-    private MultiFoundationZoneSeeder externalIdpSeeder;
-    private MultiFoundationZoneSeeder hubSeeder;
-    private MultiFoundationZoneSeeder foundationStagingSeeder;
-    private MultiFoundationZoneSeeder foundationProdSeeder;
+    protected MultiFoundationZoneSeeder externalIdpSeeder;
+    protected MultiFoundationZoneSeeder hubSeeder;
+    protected MultiFoundationZoneSeeder foundationStagingSeeder;
+    protected MultiFoundationZoneSeeder foundationProdSeeder;
 
     @BeforeEach
     public void setupZoneSeeders(ApplicationContext applicationContext) {
@@ -630,10 +630,6 @@ public abstract class MultiFoundationTokenExchangeMockMvcBase extends AbstractTo
     String getClientAssertion(IdentityZone zone, String issuer, UaaClientDetails client) {
         String sub = client.getClientId();
         String audience = "http://" + zone.getSubdomain() + ".localhost:8080/uaa/oauth/token";
-        ClientJwtConfiguration clientJwtConfiguration = JsonUtils.readValue(
-                client.getClientJwtConfig(),
-                ClientJwtConfiguration.class
-        );
         Claims claims = new Claims();
         claims.setAud(Collections.singletonList(audience));
         claims.setSub(sub);
@@ -641,7 +637,6 @@ public abstract class MultiFoundationTokenExchangeMockMvcBase extends AbstractTo
         claims.setJti(UUID.randomUUID().toString().replace("-", ""));
         claims.setIat((int) Instant.now().minusSeconds(120).getEpochSecond());
         claims.setExp(Instant.now().plusSeconds(300).getEpochSecond());
-        JsonWebKey jsonWebKey = clientJwtConfiguration.getJwkSet().getKeys().get(0);
         KeyInfo signingKeyInfo = getPrivateKey(issuer);
         return signingKeyInfo.verifierCertificate().isPresent() ?
                 JwtHelper.encodePlusX5t(claims.getClaimMap(), signingKeyInfo, signingKeyInfo.verifierCertificate().orElseThrow()).getEncoded() :
