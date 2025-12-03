@@ -8,6 +8,7 @@ import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.KeyUse;
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
+import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.extensions.PollutionPreventionExtension;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientDetailsCreation;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static com.broadcom.tanzu.uaa.token.TokenExchangeAuthenticationManager.CONFIG_ORIGIN_OVERRIDE;
 import static org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils.CLIENT_ID;
 import static org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils.GRANT_TYPE;
 import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYPE_CLIENT_CREDENTIALS;
@@ -70,9 +72,7 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
     MultiFoundationLandscape multiAuthSetup; //has one hub and two foundations
 
     //Third Foundation that we onboard later
-    FoundationUaaServer foundationThirdServer = null;
 
-    Map<Object, UaaClientDetails> adminClientsForMultiFoundation = new HashMap<>();
     Map<String, String> adminClientTokens = new HashMap<>();
 
     ClientJwtCredential hubJwtClientCredential = new ClientJwtCredential(
@@ -81,6 +81,12 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
             "App-1"
     );
     String hubUaaApp1AccessToken = null;
+
+    HubUaaServer hubUaa;
+    FoundationUaaServer foundationOne;
+    FoundationUaaServer foundationTwo;
+    //Third Foundation that we onboard later
+    FoundationUaaServer foundationThree;
 
     @BeforeEach
     @Override
@@ -111,7 +117,9 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
          */
         super.setupZoneSeeders(applicationContext);
         multiAuthSetup = getOidcIdpMultiFoundationLandscape();
-
+        hubUaa = multiAuthSetup.hubUaa();
+        foundationOne = multiAuthSetup.foundationStagingUaa();
+        foundationTwo = multiAuthSetup.foundationProductionUaa();
         /*
         We need `clients.admin` as a minimum to manage clients.
         We will create a client called `mfadmin` in all UAA servers
@@ -124,36 +132,27 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         /*
         Create mfadmin client in the HUB
          */
-        IdentityZone zone = multiAuthSetup.hubUaa().zone().getIdentityZone();
-        adminClientsForMultiFoundation.put(
-                multiAuthSetup.hubUaa(),
-                (UaaClientDetails) multiAuthSetup.hubUaa().seeder().getJdbcClientDetailsService().create(
-                        adminClient, zone.getId()
-                )
+        IdentityZone zone = hubUaa.zone().getIdentityZone();
+        hubUaa.seeder().getJdbcClientDetailsService().create(
+                adminClient, zone.getId()
         );
         adminClientTokens.put(zone.getId(), getClientCredentialsToken(adminClient.getClientId(), adminClient.getClientSecret(), false, zone));
 
         /*
         Create mfadmin client in the Foundation 1
          */
-        zone = multiAuthSetup.foundationStagingUaa().zone().getIdentityZone();
-        adminClientsForMultiFoundation.put(
-                multiAuthSetup.foundationProductionUaa(),
-                (UaaClientDetails) multiAuthSetup.foundationStagingUaa().seeder().getJdbcClientDetailsService().create(
-                        adminClient, zone.getId()
-                )
+        zone = foundationOne.zone().getIdentityZone();
+        foundationOne.seeder().getJdbcClientDetailsService().create(
+                adminClient, zone.getId()
         );
         adminClientTokens.put(zone.getId(), getClientCredentialsToken(adminClient.getClientId(), adminClient.getClientSecret(), false, zone));
 
         /*
         Create mfadmin client in the Foundation 2
          */
-        zone = multiAuthSetup.foundationProductionUaa().zone().getIdentityZone();
-        adminClientsForMultiFoundation.put(
-                multiAuthSetup.foundationProductionUaa(),
-                (UaaClientDetails) multiAuthSetup.foundationProductionUaa().seeder().getJdbcClientDetailsService().create(
-                        adminClient, zone.getId()
-                )
+        zone = foundationTwo.zone().getIdentityZone();
+        foundationTwo.seeder().getJdbcClientDetailsService().create(
+                adminClient, zone.getId()
         );
         adminClientTokens.put(zone.getId(), getClientCredentialsToken(adminClient.getClientId(), adminClient.getClientSecret(), false, zone));
 
@@ -161,20 +160,6 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
 
     @Test
     @Order(1)
-    public void createApp_1_SigningKey_For_Client() throws Exception {
-        /*
-        This is how you generate a ES256 key
-        Much smaller footprint than a RSA key
-        This one is for HUB, so that HUB can sign client assertions
-         */
-        /*
-        We no longer need this key. We are setting up client assertion trust
-        hubKey = generateES256Key("hub-key");
-         */
-    }
-
-    @Test
-    @Order(2)
     public void createApp_1_In_Foundation_One_and_Two() throws Exception {
         /*
         When the request to create App_1 comes in, we create a keypair
@@ -200,7 +185,7 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         );
 
 
-        IdentityZone zone = multiAuthSetup.hubUaa().zone().getIdentityZone();
+        IdentityZone zone = hubUaa.zone().getIdentityZone();
         String adminToken = adminClientTokens.get(zone.getId());
         mockMvc.perform(MockMvcRequestBuilders.post("/oauth/clients")
                         .header("Host", zone.getSubdomain()+".localhost")
@@ -227,15 +212,18 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         foundationApp1Client.setClientSecret(UUID.randomUUID().toString());
         foundationApp1Client.setJsonWebKeySet(
                 /*
-                The App_1 client has two public keys. One for the client, one for HUB
+                The App_1 client has a public key for the client
                  */
                 generatePublicJWKSetString(false, clientKey)
         );
+        /*
+        In addition to the public key, we also configure a JWT credential to trust HUB UAA
+         */
         foundationApp1Client.setClientJwtConfig(
                 JsonUtils.writeValueAsString(List.of(hubJwtClientCredential))
         );
         String foundationApp1ClientJson = JsonUtils.writeValueAsString(foundationApp1Client);
-        for (FoundationUaaServer uaaServer : Arrays.asList(multiAuthSetup.foundationStagingUaa(), multiAuthSetup.foundationProductionUaa())) {
+        for (FoundationUaaServer uaaServer : Arrays.asList(foundationOne, foundationTwo)) {
             zone = uaaServer.zone().getIdentityZone();
             adminToken = adminClientTokens.get(zone.getId());
 
@@ -258,7 +246,7 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
     }
 
     @Test
-    @Order(3)
+    @Order(2)
     public void clientToken_From_Foundation_1() throws Exception {
         /*
         The client can get a token directly from a foundation 1
@@ -267,17 +255,17 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         getClientCredentialsToken(
                 null,
                 clientAssertion(
-                        multiAuthSetup.foundationStagingUaa().zone().getIdentityZone().getSubdomain(),
+                        foundationOne.zone().getIdentityZone().getSubdomain(),
                         "App-1",
                         clientKey
                 ),
                 true,
-                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
+                foundationOne.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(4)
+    @Order(3)
     public void clientToken_From_Foundation_2() throws Exception {
         /*
         The client can get a token directly from a foundation 2
@@ -286,17 +274,17 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         getClientCredentialsToken(
                 null,
                 clientAssertion(
-                        multiAuthSetup.foundationProductionUaa().zone().getIdentityZone().getSubdomain(),
+                        foundationTwo.zone().getIdentityZone().getSubdomain(),
                         "App-1",
                         clientKey
                 ),
                 true,
-                multiAuthSetup.foundationProductionUaa().zone().getIdentityZone()
+                foundationTwo.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(5)
+    @Order(4)
     public void clientToken_From_Hub() throws Exception {
         /*
         The client can get a token directly from HUB
@@ -305,17 +293,17 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         hubUaaApp1AccessToken = getClientCredentialsToken(
                 null,
                 clientAssertion(
-                        multiAuthSetup.hubUaa().zone().getIdentityZone().getSubdomain(),
+                        hubUaa.zone().getIdentityZone().getSubdomain(),
                         "App-1",
                         clientKey
                 ),
                 true,
-                multiAuthSetup.hubUaa().zone().getIdentityZone()
+                hubUaa.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(6)
+    @Order(5)
     public void hub_ClientToken_From_Foundation_1() throws Exception {
         /*
         HUB can also get a token from each foundation on behalf of App_1 (Foundation 1)
@@ -326,12 +314,12 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
                 "App-1",
                 hubUaaApp1AccessToken,
                 true,
-                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
+                foundationOne.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(7)
+    @Order(6)
     public void hub_ClientToken_From_Foundation_2() throws Exception {
         /*
         HUB can also get a token from each foundation on behalf of App_1 (Foundation 2)
@@ -342,12 +330,12 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
                 "App-1",
                 hubUaaApp1AccessToken,
                 true,
-                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
+                foundationOne.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(8)
+    @Order(7)
     public void onBoard_Foundation_3() throws Exception {
         /*
         When we onboard a new foundation, Foundation 3,
@@ -356,6 +344,29 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
          */
         MultiFoundationZoneSeeder foundation3Seeder = new MultiFoundationZoneSeeder(this.applicationContext);
         foundation3Seeder.withDomain("foundation-prod-3")
+                .withOidcIdentityProvider(pointToHubUaa -> {
+                    pointToHubUaa.setOriginKey(ORIGIN_HUB_UAA);
+                    pointToHubUaa.getConfig().setLinkText("OIDC Provider Pointing To: " + hubUaa.domain());
+                    pointToHubUaa.getConfig().setTokenKey(getTokenVerificationKey(hubUaa.zone().getIdentityZone()));
+                    pointToHubUaa.getConfig().setRelyingPartyId("any-random-id-not-used");
+                    pointToHubUaa.getConfig().setRelyingPartySecret(null);
+                    pointToHubUaa.getConfig().setIssuer("http://" + hubUaa.zone().getIdentityZone().getSubdomain() + ".localhost:8080/uaa/oauth/token");
+                    pointToHubUaa.getConfig().setResponseType("token id_token");
+                    pointToHubUaa.getConfig().setStoreCustomAttributes(true);
+                    pointToHubUaa.getConfig().setExternalGroupsWhitelist(List.of("ext.*.*"));
+                    pointToHubUaa.getConfig().addAttributeMapping("external_groups", "roles");
+                    pointToHubUaa.getConfig().addAttributeMapping("user_name", "user_name");
+                    pointToHubUaa.getConfig().addAttributeMapping("email", "email");
+                    if (pointToHubUaa.getConfig().getAdditionalConfiguration() == null) {
+                        pointToHubUaa.getConfig().setAdditionalConfiguration(new HashMap<>());
+                    }
+                    Map<String, String> originMappings = Map.of(
+                            ORIGIN_EXTERNAL_IDP, ORIGIN_FOUNDATION_PRODUCTION,
+                            OriginKeys.UAA, OriginKeys.UAA
+                    );
+                    pointToHubUaa.getConfig().getAdditionalConfiguration().put(CONFIG_ORIGIN_OVERRIDE, originMappings );
+                    return pointToHubUaa;
+                })
                 .withClient(client -> {
                     client.setClientId("mfadmin");
                     client.setScope(List.of("uaa.none"));
@@ -367,9 +378,9 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
                 })
                 .seed(this.mockMvc);
 
-        this.foundationThirdServer = new FoundationUaaServer(FoundationType.PRODUCTION, foundation3Seeder);
+        this.foundationThree = new FoundationUaaServer(FoundationType.PRODUCTION, foundation3Seeder);
 
-        IdentityZone zone = foundationThirdServer.zone().getIdentityZone();
+        IdentityZone zone = foundationThree.zone().getIdentityZone();
         adminClientTokens.put(
                 zone.getId(),
                 getClientCredentialsToken(
@@ -382,25 +393,33 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
     }
 
     @Test
-    @Order(9)
+    @Order(8)
     public void createApp_1_in_Foundation_3() throws Exception {
         /*
         Once Foundation 3 has been onboarded, we can create App_1 the
         same way we did for Foundation 1 and 2
          */
-        ClientDetailsCreation app1Client = new ClientDetailsCreation();
-        app1Client.setClientId("App-1");
-        app1Client.setAuthorizedGrantTypes(Arrays.asList(GRANT_TYPE_CLIENT_CREDENTIALS));
-        app1Client.setAuthorities(Arrays.asList(new SimpleGrantedAuthority("scim.read")));
-        app1Client.setClientSecret(UUID.randomUUID().toString());
-        app1Client.setJsonWebKeySet(
+        ClientDetailsCreation foundationApp1Client = new ClientDetailsCreation();
+        foundationApp1Client.setClientId("App-1");
+        foundationApp1Client.setAuthorizedGrantTypes(Arrays.asList(GRANT_TYPE_CLIENT_CREDENTIALS));
+        foundationApp1Client.setAuthorities(Arrays.asList(new SimpleGrantedAuthority("scim.read")));
+        foundationApp1Client.setScope(Collections.singletonList("uaa.none"));
+        foundationApp1Client.setClientSecret(UUID.randomUUID().toString());
+        foundationApp1Client.setJsonWebKeySet(
+                /*
+                The App_1 client has a public key for the client
+                 */
                 generatePublicJWKSetString(false, clientKey)
         );
-        app1Client.setClientJwtConfig(
+        /*
+        In addition to the public key, we also configure a JWT credential to trust HUB UAA
+         */
+        foundationApp1Client.setClientJwtConfig(
                 JsonUtils.writeValueAsString(List.of(hubJwtClientCredential))
         );
+        String foundationApp1ClientJson = JsonUtils.writeValueAsString(foundationApp1Client);
 
-        IdentityZone zone = foundationThirdServer.zone().getIdentityZone();
+        IdentityZone zone = foundationThree.zone().getIdentityZone();
         adminToken = adminClientTokens.get(zone.getId());
         mockMvc.perform(MockMvcRequestBuilders.post("/oauth/clients")
                         .header("Host", zone.getSubdomain() + ".localhost")
@@ -408,14 +427,30 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
                         .characterEncoding(StandardCharsets.UTF_8)
                         .accept(APPLICATION_JSON)
                         .contentType(APPLICATION_JSON)
-                        .content(JsonUtils.writeValueAsString(app1Client)))
+                        .content(foundationApp1ClientJson))
                 .andDo(print())
                 .andExpect(status().isCreated());
+        Map<String, Object> federatedJwtCredentials = Map.of(
+                "client_id", foundationApp1Client.getClientId(),
+                "sub", hubJwtClientCredential.getSubject(),
+                "aud", hubJwtClientCredential.getAudience(),
+                "iss", hubJwtClientCredential.getIssuer(),
+                "changeMode", "ADD"
+        );
+        mockMvc.perform(MockMvcRequestBuilders.put("/oauth/clients/{client_id}/clientjwt", foundationApp1Client.getClientId())
+                        .header("Host", zone.getSubdomain() + ".localhost")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .characterEncoding(StandardCharsets.UTF_8)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(federatedJwtCredentials)))
+                .andDo(print())
+                .andExpect(status().isOk());
     }
 
 
     @Test
-    @Order(10)
+    @Order(9)
     public void clientToken_From_Foundation_3() throws Exception {
         /*
         The client can get a token directly from Foundation 3
@@ -423,17 +458,17 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
         getClientCredentialsToken(
                 null,
                 clientAssertion(
-                        foundationThirdServer.zone().getIdentityZone().getSubdomain(),
+                        foundationThree.zone().getIdentityZone().getSubdomain(),
                         "App-1",
                         clientKey
                 ),
                 true,
-                foundationThirdServer.zone().getIdentityZone()
+                foundationThree.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(11)
+    @Order(10)
     public void hub_clientToken_From_Foundation_3() throws Exception {
         /*
         HUB can also get a token from Foundation 3
@@ -442,14 +477,14 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
                 "App-1",
                 hubUaaApp1AccessToken,
                 true,
-                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
+                foundationThree.zone().getIdentityZone()
         );
     }
 
     @Test
-    @Order(12)
+    @Order(11)
     public void print_HUB_App_1_Client() throws Exception {
-        IdentityZone zone = multiAuthSetup.hubUaa().zone().getIdentityZone();
+        IdentityZone zone = hubUaa.zone().getIdentityZone();
         String token = this.adminClientTokens.get(
                 zone.getId()
         );
@@ -466,9 +501,9 @@ public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundat
     }
 
     @Test
-    @Order(13)
+    @Order(12)
     public void print_Foundation_App_1_Client() throws Exception {
-        IdentityZone zone = multiAuthSetup.foundationStagingUaa().zone().getIdentityZone();
+        IdentityZone zone = foundationOne.zone().getIdentityZone();
         String token = this.adminClientTokens.get(
                 zone.getId()
         );
