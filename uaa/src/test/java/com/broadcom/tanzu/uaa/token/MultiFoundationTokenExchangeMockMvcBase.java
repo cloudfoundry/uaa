@@ -647,7 +647,11 @@ public abstract class MultiFoundationTokenExchangeMockMvcBase extends AbstractTo
     String getTokenVerificationKey(IdentityZone zone) {
         IdentityZoneHolder.set(zone);
         try {
-            return new KeyInfoService("https://someurl").getActiveKey().verifierKey();
+            return JsonUtils.writeValueAsString(
+                    new KeyInfoService("http://" + zone.getSubdomain()+".localhost:8080/uaa")
+                            .getActiveKey()
+                            .getJwkMap()
+            );
         } finally {
             IdentityZoneHolder.clear();
         }

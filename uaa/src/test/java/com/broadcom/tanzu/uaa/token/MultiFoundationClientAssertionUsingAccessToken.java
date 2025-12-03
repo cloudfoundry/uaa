@@ -11,11 +11,13 @@ import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.extensions.PollutionPreventionExtension;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientDetailsCreation;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
 import org.cloudfoundry.identity.uaa.oauth.jwt.JwtClientAuthentication;
 import org.cloudfoundry.identity.uaa.oauth.jwt.JwtHelper;
 import org.cloudfoundry.identity.uaa.oauth.token.Claims;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
+import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.ResultActions;
@@ -55,11 +58,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(PollutionPreventionExtension.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeMockMvcBase {
+public class MultiFoundationClientAssertionUsingAccessToken extends MultiFoundationTokenExchangeMockMvcBase {
 
     ApplicationContext applicationContext;
 
-    ECKey hubKey = null;
+    @Autowired
+    MultitenantJdbcClientDetailsService clientDetailsService;
     ECKey clientKey = null;
 
     //has one hub and two foundations
@@ -70,6 +74,13 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
 
     Map<Object, UaaClientDetails> adminClientsForMultiFoundation = new HashMap<>();
     Map<String, String> adminClientTokens = new HashMap<>();
+
+    ClientJwtCredential hubJwtClientCredential = new ClientJwtCredential(
+            "App-1",
+            "http://hub.localhost:8080/uaa/oauth/token",
+            "App-1"
+    );
+    String hubUaaApp1AccessToken = null;
 
     @BeforeEach
     @Override
@@ -150,13 +161,16 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
 
     @Test
     @Order(1)
-    public void createApp_1_SigningKey_For_HUB() throws Exception {
+    public void createApp_1_SigningKey_For_Client() throws Exception {
         /*
         This is how you generate a ES256 key
         Much smaller footprint than a RSA key
         This one is for HUB, so that HUB can sign client assertions
          */
+        /*
+        We no longer need this key. We are setting up client assertion trust
         hubKey = generateES256Key("hub-key");
+         */
     }
 
     @Test
@@ -184,6 +198,7 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
                  */
                 generatePublicJWKSetString(false, clientKey)
         );
+
 
         IdentityZone zone = multiAuthSetup.hubUaa().zone().getIdentityZone();
         String adminToken = adminClientTokens.get(zone.getId());
@@ -214,21 +229,31 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
                 /*
                 The App_1 client has two public keys. One for the client, one for HUB
                  */
-                generatePublicJWKSetString(false, clientKey, hubKey)
+                generatePublicJWKSetString(false, clientKey)
         );
-
+        foundationApp1Client.setClientJwtConfig(
+                JsonUtils.writeValueAsString(List.of(hubJwtClientCredential))
+        );
+        String foundationApp1ClientJson = JsonUtils.writeValueAsString(foundationApp1Client);
         for (FoundationUaaServer uaaServer : Arrays.asList(multiAuthSetup.foundationStagingUaa(), multiAuthSetup.foundationProductionUaa())) {
             zone = uaaServer.zone().getIdentityZone();
             adminToken = adminClientTokens.get(zone.getId());
+
             mockMvc.perform(MockMvcRequestBuilders.post("/oauth/clients")
                             .header("Host", zone.getSubdomain() + ".localhost")
                             .header("Authorization", "Bearer " + adminToken)
                             .characterEncoding(StandardCharsets.UTF_8)
                             .accept(APPLICATION_JSON)
                             .contentType(APPLICATION_JSON)
-                            .content(JsonUtils.writeValueAsString(foundationApp1Client)))
+                            .content(foundationApp1ClientJson))
                     .andDo(print())
                     .andExpect(status().isCreated());
+            clientDetailsService.addClientJwtCredential(
+                    foundationApp1Client.getClientId(),
+                    hubJwtClientCredential,
+                    zone.getId(),
+                    false
+            );
         }
     }
 
@@ -277,7 +302,7 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         The client can get a token directly from HUB
         The client signs the client assertion with their own key
          */
-        getClientCredentialsToken(
+        hubUaaApp1AccessToken = getClientCredentialsToken(
                 null,
                 clientAssertion(
                         multiAuthSetup.hubUaa().zone().getIdentityZone().getSubdomain(),
@@ -298,12 +323,8 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         This client assertion is signed using HUBs own key
          */
         getClientCredentialsToken(
-                null,
-                clientAssertion(
-                        multiAuthSetup.foundationStagingUaa().zone().getIdentityZone().getSubdomain(),
-                        "App-1",
-                        hubKey
-                ),
+                "App-1",
+                hubUaaApp1AccessToken,
                 true,
                 multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
         );
@@ -318,14 +339,10 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         This client assertion is signed using HUBs own key
          */
         getClientCredentialsToken(
-                null,
-                clientAssertion(
-                        multiAuthSetup.foundationProductionUaa().zone().getIdentityZone().getSubdomain(),
-                        "App-1",
-                        hubKey
-                ),
+                "App-1",
+                hubUaaApp1AccessToken,
                 true,
-                multiAuthSetup.foundationProductionUaa().zone().getIdentityZone()
+                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
         );
     }
 
@@ -377,7 +394,10 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         app1Client.setAuthorities(Arrays.asList(new SimpleGrantedAuthority("scim.read")));
         app1Client.setClientSecret(UUID.randomUUID().toString());
         app1Client.setJsonWebKeySet(
-                generatePublicJWKSetString(false, clientKey, hubKey)
+                generatePublicJWKSetString(false, clientKey)
+        );
+        app1Client.setClientJwtConfig(
+                JsonUtils.writeValueAsString(List.of(hubJwtClientCredential))
         );
 
         IdentityZone zone = foundationThirdServer.zone().getIdentityZone();
@@ -419,14 +439,10 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         HUB can also get a token from Foundation 3
          */
         getClientCredentialsToken(
-                null,
-                clientAssertion(
-                        foundationThirdServer.zone().getIdentityZone().getSubdomain(),
-                        "App-1",
-                        hubKey
-                ),
+                "App-1",
+                hubUaaApp1AccessToken,
                 true,
-                foundationThirdServer.zone().getIdentityZone()
+                multiAuthSetup.foundationStagingUaa().zone().getIdentityZone()
         );
     }
 
@@ -439,12 +455,12 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
         );
 
         this.mockMvc.perform(
-                MockMvcRequestBuilders.get("/oauth/clients/App-1")
-                        .header("Host", zone.getSubdomain()+ ".localhost")
-                        .header("Authorization", "Bearer " + token)
-                        .accept(APPLICATION_JSON)
-                        .characterEncoding(StandardCharsets.UTF_8)
-        )
+                        MockMvcRequestBuilders.get("/oauth/clients/App-1")
+                                .header("Host", zone.getSubdomain()+ ".localhost")
+                                .header("Authorization", "Bearer " + token)
+                                .accept(APPLICATION_JSON)
+                                .characterEncoding(StandardCharsets.UTF_8)
+                )
                 .andDo(print())
                 .andExpect(status().isOk());
     }
@@ -467,8 +483,6 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
                 .andDo(print())
                 .andExpect(status().isOk());
     }
-
-
 
     static String clientAssertion(
             String subdomain,
@@ -507,7 +521,7 @@ public class MultiFoundationClientExamples extends MultiFoundationTokenExchangeM
                 .generate();
     }
 
-    static String generatePublicJWKSetString(boolean escape, ECKey... keys) throws Exception {
+    static String generatePublicJWKSetString(boolean escape, JWK... keys) throws Exception {
         JWKSet jwkSet = new JWKSet(
                 Arrays.asList(keys)
                         .stream()
