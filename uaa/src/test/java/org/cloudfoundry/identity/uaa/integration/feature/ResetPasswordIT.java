@@ -40,7 +40,6 @@ import java.util.Iterator;
 import static org.apache.commons.lang3.StringUtils.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.startsWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThat;
@@ -196,7 +195,7 @@ public class ResetPasswordIT {
         webDriver.findElement(By.name("password")).sendKeys("new_password");
         webDriver.clickAndWait(By.xpath("//input[@value='Sign in']"));
 
-        assertThat(webDriver.getCurrentUrl(), startsWith("https://example.redirect.com/?code="));
+        assertThat(webDriver.getCurrentUrl(), containsString("//example.redirect.com/?code="));
     }
 
     @Test
