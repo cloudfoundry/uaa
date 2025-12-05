@@ -5,7 +5,7 @@ ext {
 
 // Versions shared between multiple dependencies
 versions.artifactoryPlugin = "6.0.1"
-versions.aspectJVersion = "1.9.4"
+versions.aspectJVersion = "1.9.25"
 versions.apacheDsVersion = "2.0.0.AM27"
 versions.bouncyCastleVersion = "2.1.2"
 versions.hamcrestVersion = "3.0"
@@ -17,7 +17,7 @@ versions.tomcatCargoVersion = "9.0.112"
 versions.guavaVersion = "33.4.1-jre"
 versions.seleniumVersion = "4.35.0"
 versions.braveVersion = "6.3.0"
-versions.jacksonVersion = "2.19.2"
+versions.jacksonVersion = "2.19.4"
 versions.jsonPathVersion = "2.9.0"
 versions.awaitilityVersion = "4.3.0"
 
@@ -32,6 +32,7 @@ ext["selenium.version"] = "${versions.seleniumVersion}" // Selenium for integrat
 ext["spring-framework.version"] = "${versions.springFrameworkVersion}" // Maintain spring until upgrade to spring boot 3.x, https://github.com/cloudfoundry/uaa/issues/2115
 ext["spring-security.version"] = "${versions.springSecurityVersion}" // Maintain spring until upgrade to spring boot 3.x, https://github.com/cloudfoundry/uaa/issues/2115
 ext["tomcat.version"] = "${versions.tomcatCargoVersion}" // Maintain tomcat until upgrade to spring boot 3.x, https://github.com/cloudfoundry/uaa/issues/2115
+ext["commons-lang3.version"] = "3.18.0"
 
 ext {
     tomcatCargoVersion = "${versions.tomcatCargoVersion}"
@@ -81,8 +82,8 @@ libraries.lombok = "org.projectlombok:lombok"
 libraries.mariaJdbcDriver = "org.mariadb.jdbc:mariadb-java-client"
 libraries.mockito = "org.mockito:mockito-core:4.11.0"
 libraries.mockitoJunit5 = "org.mockito:mockito-junit-jupiter"
-libraries.bytebuddy = "net.bytebuddy:byte-buddy:1.17.7"
-libraries.bytebuddyagent = "net.bytebuddy:byte-buddy-agent:1.17.7"
+libraries.bytebuddy = "net.bytebuddy:byte-buddy:1.17.8"
+libraries.bytebuddyagent = "net.bytebuddy:byte-buddy-agent:1.17.8"
 libraries.passay = "org.passay:passay:1.6.6"
 libraries.postgresql = "org.postgresql:postgresql:42.7.7"
 libraries.selenium = "org.seleniumhq.selenium:selenium-java:${versions.seleniumVersion}"
@@ -136,7 +137,7 @@ libraries.orgJson = "org.json:json:20250517"
 libraries.owaspEsapi = "org.owasp.esapi:esapi:2.7.0.0"
 libraries.jodaTime = "joda-time:joda-time:2.14.0"
 libraries.apacheHttpClient = "org.apache.httpcomponents:httpclient:4.5.14"
-libraries.jacocoAgent = "org.jacoco:org.jacoco.agent:0.8.13"
+libraries.jacocoAgent = "org.jacoco:org.jacoco.agent:0.8.14"
 
 // gradle plugins
 libraries.testRetryPlugin = "org.gradle:test-retry-gradle-plugin:1.6.2"
