@@ -13,3 +13,5 @@ jobs:
   publish:
     uses: TNZ/uaa/.github/workflows/publish.yml@ghe-main
     secrets: inherit
+    with:
+      java-version: 21

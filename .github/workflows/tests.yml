@@ -13,3 +13,5 @@ jobs:
   tests:
     uses: TNZ/uaa/.github/workflows/tests.yml@ghe-main
     secrets: inherit
+    with:
+      java-version: 21

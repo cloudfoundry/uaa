@@ -9,3 +9,5 @@ jobs:
   release:
     uses: TNZ/uaa/.github/workflows/release.yml@ghe-main
     secrets: inherit
+    with:
+      java-version: 21
