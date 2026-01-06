@@ -191,7 +191,7 @@
     "vinyl": "^1.1.1",
     "vinyl-fs": "^2.4.2",
     "watch": "^0.19.0",
-    "websocket-driver": "^0.6.4",
+    "websocket-driver": "^0.7.0",
     "websocket-extensions": "^0.1.1",
     "wrappy": "^1.0.1",
     "xtend": "^4.0.1"
