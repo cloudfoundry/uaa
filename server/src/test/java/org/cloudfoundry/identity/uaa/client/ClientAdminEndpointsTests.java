@@ -48,6 +48,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -606,6 +607,27 @@ class ClientAdminEndpointsTests {
         assertNull(result.getClientSecret());
         detail.setScope(input.getScope());
         detail.setAdditionalInformation(Collections.emptyMap());
+        verify(clientRegistrationService).updateClientDetails(detail, "testzone");
+    }
+
+    @Test
+    void updateClientDetailsHandlesMultipleNullValuesInAdditionalInformation() {
+        Mockito.when(clientDetailsService.retrieve(input.getClientId(), IdentityZoneHolder.get().getId())).thenReturn(
+                new UaaClientDetails(input));
+        when(mockSecurityContextAccessor.getClientId()).thenReturn(detail.getClientId());
+        when(mockSecurityContextAccessor.isClient()).thenReturn(true);
+
+        input.setScope(Collections.singletonList(input.getClientId() + ".read"));
+        Map<String, Object> additionalInformation = new HashMap<>();
+        additionalInformation.put(ClientConstants.ALLOW_PUBLIC, null);
+        additionalInformation.put("notEmpty", "notEmpty");
+        additionalInformation.put("empty", null);
+        input.setAdditionalInformation(additionalInformation);
+
+        ClientDetails result = endpoints.updateClientDetails(input, input.getClientId());
+        assertNotNull(result);
+        detail.setScope(input.getScope());
+        detail.setAdditionalInformation(Map.of("notEmpty", "notEmpty"));
         verify(clientRegistrationService).updateClientDetails(detail, "testzone");
     }
 
