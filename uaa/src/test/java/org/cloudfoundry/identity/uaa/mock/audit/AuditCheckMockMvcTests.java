@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import org.apache.commons.codec.binary.Base64;
+import org.assertj.core.api.Assertions;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
 import org.cloudfoundry.identity.uaa.account.LostPasswordChangeRequest;
 import org.cloudfoundry.identity.uaa.account.event.PasswordChangeEvent;
@@ -553,8 +554,11 @@ class AuditCheckMockMvcTests {
         assertEquals(testUser.getUserName(), pw.getUser().getUsername());
         assertEquals("Password changed", pw.getMessage());
         assertTrue(pw.getAuditEvent().getOrigin().contains("sessionId=<SESSION>"));
+        Assertions.assertThat(pw.getAuditEvent().getPrincipalName()).isEqualTo(testUser.getUserName());
 
-        assertLogMessageWithSession(testLogger.getLatestMessage(), PasswordChangeSuccess, testUser.getId(), "Password changed");
+        String pwLogMsg = testLogger.getLatestMessage();
+        assertLogMessageWithSession(pwLogMsg, PasswordChangeSuccess, testUser.getId(), "Password changed");
+        Assertions.assertThat(pwLogMsg).contains("principalName=[%s]".formatted(testUser.getUserName()));
     }
 
     @Test
@@ -600,10 +604,12 @@ class AuditCheckMockMvcTests {
                 .contentType(MediaType.APPLICATION_JSON)
                 .session(session)
                 .header("Authorization", "Bearer " + marissaToken)
-                .content("{\n" +
-                        "  \"password\": \"Koala2\",\n" +
-                        "  \"oldPassword\": \"invalid\"\n" +
-                        "}");
+                .content("""
+                        {
+                          "password": "Koala2",
+                          "oldPassword": "invalid"
+                        }\
+                        """);
 
         resetAuditTestReceivers();
         mockMvc.perform(changePasswordPut).andExpect(status().isUnauthorized());
@@ -613,8 +619,11 @@ class AuditCheckMockMvcTests {
         assertEquals(testUser.getUserName(), pwfe.getUser().getUsername());
         assertEquals("Old password is incorrect", pwfe.getMessage());
         assertTrue(pwfe.getAuditEvent().getOrigin().contains("sessionId=<SESSION>"));
+        Assertions.assertThat(pwfe.getAuditEvent().getPrincipalName()).isEqualTo(testUser.getUserName());
 
-        assertLogMessageWithSession(testLogger.getLatestMessage(), PasswordChangeFailure, testUser.getUserName(), "Old password is incorrect");
+        String pwfeLogMsg = testLogger.getLatestMessage();
+        assertLogMessageWithSession(pwfeLogMsg, PasswordChangeFailure, testUser.getId(), "Old password is incorrect");
+        Assertions.assertThat(pwfeLogMsg).contains("principalName=[%s]".formatted(testUser.getUserName()));
     }
 
     @Test
@@ -630,8 +639,11 @@ class AuditCheckMockMvcTests {
         PasswordChangeEvent pw = (PasswordChangeEvent) testListener.getLatestEvent();
         assertEquals(user.getUserName(), pw.getUser().getUsername());
         assertEquals("Password changed", pw.getMessage());
+        Assertions.assertThat(pw.getAuditEvent().getPrincipalName()).isEqualTo(user.getUserName());
 
-        assertLogMessageWithoutSession(testLogger.getLatestMessage(), PasswordChangeSuccess, user.getId(), "Password changed");
+        String pwLogMsg = testLogger.getLatestMessage();
+        assertLogMessageWithoutSession(pwLogMsg, PasswordChangeSuccess, user.getId(), "Password changed");
+        Assertions.assertThat(pwLogMsg).contains("principalName=[%s]".formatted(user.getUserName()));
     }
 
     @Test
@@ -659,8 +671,11 @@ class AuditCheckMockMvcTests {
         assertEquals(testUser.getUserName(), pce.getUser().getUsername());
         assertEquals("Password changed", pce.getMessage());
         assertFalse(pce.getAuditEvent().getOrigin().contains("sessionId=<SESSION>")); //PasswordChangeEvent does not contain session in this case
+        Assertions.assertThat(pce.getAuditEvent().getPrincipalName()).isEqualTo(testUser.getUserName());
 
-        assertLogMessageWithoutSession(testLogger.getLatestMessage(), PasswordChangeSuccess, testUser.getId(), "Password changed");
+        String pceLogMsg = testLogger.getLatestMessage();
+        assertLogMessageWithoutSession(pceLogMsg, PasswordChangeSuccess, testUser.getId(), "Password changed");
+        Assertions.assertThat(pceLogMsg).contains("principalName=[%s]".formatted(testUser.getUserName()));
     }
 
     @Test
