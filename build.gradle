@@ -100,8 +100,8 @@ subprojects {
         testRuntimeOnly(libraries.jacocoAgent)
         testImplementation(libraries.awaitility)
         
-        compileOnly("org.projectlombok:lombok")
-        annotationProcessor("org.projectlombok:lombok")
+        compileOnly(libraries.lombok)
+        annotationProcessor(libraries.lombok)
     }
 
     [compileJava, compileTestJava]*.options*.compilerArgs = ["-Xlint:none", "-nowarn"]
