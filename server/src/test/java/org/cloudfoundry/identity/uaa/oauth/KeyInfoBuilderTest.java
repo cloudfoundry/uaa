@@ -7,6 +7,7 @@ import org.junit.rules.ExpectedException;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 public class KeyInfoBuilderTest {
     private static final String sampleRsaPrivateKey = "-----BEGIN RSA PRIVATE KEY-----\n" +
@@ -64,6 +65,10 @@ public class KeyInfoBuilderTest {
         KeyInfo keyInfo = KeyInfoBuilder.build("key-id", sampleEcKeyPair, "https://localhost");
         assertThat(keyInfo.type(), is("EC"));
         assertThat(keyInfo.algorithm(), is("ES256"));
-        assertEquals(8, keyInfo.getJwkMap().size());
+        // Should have size: 7
+        // Base parameters: 4 (alg, use, kid, kty)
+        // EC public parameters: 3 (crv, x, y)
+        assertEquals(7, keyInfo.getJwkMap().size());
+        assertFalse( keyInfo.getJwkMap().containsKey("d"));
     }
 }
