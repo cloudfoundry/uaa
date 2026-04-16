@@ -15,6 +15,7 @@
 package org.cloudfoundry.identity.uaa.provider.ldap;
 
 import org.apache.http.conn.ssl.AllowAllHostnameVerifier;
+import org.apache.http.conn.ssl.NoopHostnameVerifier;
 import org.cloudfoundry.identity.uaa.provider.ldap.extension.DefaultTlsDirContextAuthenticationStrategy;
 import org.cloudfoundry.identity.uaa.provider.ldap.extension.ExternalTlsDirContextAuthenticationStrategy;
 import org.cloudfoundry.identity.uaa.security.LdapSocketFactory;
@@ -105,7 +106,9 @@ public class ProcessLdapProperties {
             default:
                 throw new IllegalArgumentException(tlsConfig);
         }
-        tlsStrategy.setHostnameVerifier(new AllowAllHostnameVerifier());
+        if (isDisableSslVerification()) {
+            tlsStrategy.setHostnameVerifier(new NoopHostnameVerifier());
+        }
         tlsStrategy.setSslSocketFactory(getSSLSocketFactory());
         return tlsStrategy;
     }
