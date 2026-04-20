@@ -18,6 +18,8 @@ import org.cloudfoundry.identity.uaa.user.UaaUser;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,6 +63,8 @@ public class ScimUserBootstrap implements
     private final List<String> usersToDelete;
     private final boolean aliasEntitiesEnabled;
     private ApplicationEventPublisher publisher;
+    
+    private static final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
      *
@@ -284,7 +288,8 @@ public class ScimUserBootstrap implements
             return;
         }
         logger.debug("Adding to group: " + gName);
-        List<ScimGroup> g = scimGroupProvisioning.query(String.format("displayName eq \"%s\"", gName), IdentityZoneHolder.get().getId());
+        String filter = String.format("displayName eq %s", escapeScimFilterValue(gName));
+        List<ScimGroup> g = scimGroupProvisioning.query(filter, IdentityZoneHolder.get().getId());
         ScimGroup group;
         if ((g == null || g.isEmpty()) && (!addGroup)) {
             logger.debug("No group found with name:" + gName + ". Group membership will not be added.");
@@ -295,7 +300,7 @@ public class ScimUserBootstrap implements
                 group = scimGroupProvisioning.create(group, IdentityZoneHolder.get().getId());
             }
             catch (ScimResourceAlreadyExistsException ignore) {
-                g = scimGroupProvisioning.query("displayName eq \"%s\"".formatted(gName), IdentityZoneHolder.get().getId());
+                g = scimGroupProvisioning.query(String.format("displayName eq %s", escapeScimFilterValue(gName)), IdentityZoneHolder.get().getId());
                 if (g != null && !g.isEmpty()) {
                     group = g.get(0);
                 }
@@ -317,7 +322,8 @@ public class ScimUserBootstrap implements
             return;
         }
         logger.debug("Removing membership of group: " + gName);
-        List<ScimGroup> g = scimGroupProvisioning.query(String.format("displayName eq \"%s\"", gName), IdentityZoneHolder.get().getId());
+        String filter = String.format("displayName eq %s", escapeScimFilterValue(gName));
+        List<ScimGroup> g = scimGroupProvisioning.query(filter, IdentityZoneHolder.get().getId());
         ScimGroup group;
         if (g == null || g.isEmpty()) {
             return;
@@ -328,6 +334,21 @@ public class ScimUserBootstrap implements
             membershipManager.removeMemberById(group.getId(), scimUserId, IdentityZoneHolder.get().getId());
         } catch (MemberNotFoundException ex) {
             // do nothing
+        }
+    }
+
+    /**
+     * Escapes a string for use in SCIM filter query values.
+     * SCIM filters use JSON-style string escaping for quoted values.
+     */
+    private String escapeScimFilterValue(String value) {
+        try {
+            // Use Jackson's ObjectMapper to properly escape the string according to JSON rules
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            // Fallback - this should rarely happen for valid strings
+            logger.warn("Failed to escape SCIM filter value: " + value, e);
+            return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
         }
     }
 

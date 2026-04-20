@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.scim.bootstrap;
 
 import org.apache.commons.lang3.tuple.Triple;
+import org.assertj.core.api.Assertions;
 import org.cloudfoundry.identity.uaa.annotations.WithDatabaseContext;
 import org.cloudfoundry.identity.uaa.audit.event.EntityDeletedEvent;
 import org.cloudfoundry.identity.uaa.authentication.manager.ExternalGroupAuthorizationEvent;
@@ -39,6 +40,10 @@ import org.hamcrest.collection.IsArrayContainingInAnyOrder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
@@ -69,6 +74,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static java.util.Collections.emptyList;
 import static java.util.Optional.ofNullable;
@@ -1024,4 +1031,174 @@ class ScimUserBootstrapTests {
         return result;
     }
 
+    @Test
+    void addNonExistentGroupWithQuote() {
+        String[] externalAuthorities = new String[]{"\"extTest1", "extTest2\"", "\"extTest3\""};
+        String[] userAuthorities = new String[]{};
+        String origin = "testOrigin";
+        addIdentityProvider(jdbcTemplate, origin);
+        String email = "test@test.org";
+        String firstName = "FirstName";
+        String lastName = "LastName";
+        String password = "testPassword";
+        String externalId = null;
+        String userId = new RandomValueStringGenerator().generate();
+        String username = new RandomValueStringGenerator().generate();
+        UaaUser user = getUaaUser(new String[] {}, origin, email, firstName, lastName, password, externalId, userId, username);
+        ScimUserBootstrap bootstrap = new ScimUserBootstrap(
+                jdbcScimUserProvisioning,
+                scimUserService,
+                jdbcScimGroupProvisioning,
+                jdbcScimGroupMembershipManager,
+                Collections.singletonList(user),
+                false,
+                Collections.emptyList(),
+                false
+        );
+        bootstrap.afterPropertiesSet();
+
+        List<ScimUser> users = jdbcScimUserProvisioning.query("userName eq \"" + username + "\" and origin eq \"" + origin + "\"", IdentityZone.getUaaZoneId());
+        Assertions.assertThat(users).hasSize(1);
+        userId = users.get(0).getId();
+
+        user = getUaaUser(userAuthorities, origin, email, firstName, lastName, password, externalId, userId, username);
+        bootstrap.onApplicationEvent(new ExternalGroupAuthorizationEvent(user, false, getAuthorities(externalAuthorities), true));
+
+        users = jdbcScimUserProvisioning.query("userName eq \"" + username + "\" and origin eq \"" + origin + "\"", IdentityZone.getUaaZoneId());
+        Assertions.assertThat(users).hasSize(1);
+        ScimUser created = users.get(0);
+        validateAuthoritiesCreated(externalAuthorities, userAuthorities, origin, created, jdbcScimGroupMembershipManager);
+    }
+
+    // Shared test data for group name special character tests
+    private static final String[] BASIC_SPECIAL_CHARS_GROUP_NAMES = {
+            "group-with-dashes",
+            "group.with.dots",
+            "group_with_underscores",
+            "group with spaces",
+            "group\twith\ttabs",
+            "group\nwith\nnewlines",
+            "group\"with\"quotes",
+            "group'with'apostrophes",
+            "group\\with\\backslashes",
+            "group|with|pipes",
+            "group&with&ampersands",
+            "group=with=equals"
+    };
+
+    static Stream<Arguments> provideGroupNames() {
+        return Arrays.stream(BASIC_SPECIAL_CHARS_GROUP_NAMES)
+                .map(Arguments::of);
+    }
+
+    @ParameterizedTest
+    @MethodSource("provideGroupNames")
+    void addToGroup_withSpecialCharactersInGroupName_addsUserToExactGroup(String groupNameWithSpecialChars) {
+        // Given
+        UaaUser testUser = new UaaUser("specialcharuser", "password", "test@test.org", "Test", "User");
+        ScimUserBootstrap bootstrap = new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(testUser), false, Collections.emptyList(), false);
+        bootstrap.afterPropertiesSet();
+
+        List<ScimUser> users = jdbcScimUserProvisioning.query("userName eq \"specialcharuser\"", IdentityZone.getUaaZoneId());
+        ScimUser user = users.getFirst();
+
+        // Create group with special characters
+        ScimGroup specialGroup = new ScimGroup(null, groupNameWithSpecialChars, IdentityZone.getUaaZoneId());
+        jdbcScimGroupProvisioning.create(specialGroup, IdentityZone.getUaaZoneId());
+
+        // When
+        UaaUser userWithGroup = testUser.authorities(AuthorityUtils.commaSeparatedStringToAuthorityList(groupNameWithSpecialChars));
+        ScimUserBootstrap groupBootstrap = new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(userWithGroup), true, Collections.emptyList(), false);
+        groupBootstrap.afterPropertiesSet();
+
+        // Then
+        Set<ScimGroup> userGroups = jdbcScimGroupMembershipManager.getGroupsWithMember(user.getId(), true, IdentityZone.getUaaZoneId());
+        Set<String> groupNames = userGroups.stream().map(ScimGroup::getDisplayName).collect(Collectors.toSet());
+
+        Assertions.assertThat(groupNames).containsExactlyInAnyOrder(groupNameWithSpecialChars, "uaa.user");
+    }
+
+    @ParameterizedTest
+    @MethodSource("provideGroupNames")
+    void removeFromGroup_withSpecialCharactersInGroupName_removesUserFromExactGroupOnly(String problematicGroupName) {
+        // Given
+        String userName = "removecharuser" + Math.abs(problematicGroupName.hashCode());
+        UaaUser testUser = new UaaUser(userName, "password", "test@test.org", "Test", "User");
+
+        // Create user with the problematic group
+        UaaUser userWithGroup = testUser.authorities(AuthorityUtils.commaSeparatedStringToAuthorityList(problematicGroupName));
+        ScimUserBootstrap bootstrap = new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(userWithGroup), false, emptyList(), false);
+        bootstrap.afterPropertiesSet();
+
+        List<ScimUser> users = jdbcScimUserProvisioning.query("userName eq \"" + userName + "\"", IdentityZone.getUaaZoneId());
+        ScimUser user = users.getFirst();
+
+        // Verify user was initially added to the group
+        Set<ScimGroup> initialGroups = jdbcScimGroupMembershipManager.getGroupsWithMember(user.getId(), true, IdentityZone.getUaaZoneId());
+        Set<String> initialGroupNames = initialGroups.stream().map(ScimGroup::getDisplayName).collect(Collectors.toSet());
+        Assertions.assertThat(initialGroupNames).contains(problematicGroupName);
+
+        // When - update user to different groups (this triggers removeFromGroup for the special char group)
+        UaaUser updatedUser = testUser.authorities(AuthorityUtils.commaSeparatedStringToAuthorityList("openid"));
+        ScimUserBootstrap updateBootstrap = new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(updatedUser), true, emptyList(), false);
+        updateBootstrap.afterPropertiesSet();
+
+        // Then
+        Set<ScimGroup> finalGroups = jdbcScimGroupMembershipManager.getGroupsWithMember(user.getId(), true, IdentityZone.getUaaZoneId());
+        Set<String> finalGroupNames = finalGroups.stream().map(ScimGroup::getDisplayName).collect(Collectors.toSet());
+
+        Assertions.assertThat(finalGroupNames)
+                .doesNotContain(problematicGroupName)
+                .containsExactlyInAnyOrder("openid", "uaa.user");
+    }
+
+    @Test
+    void groupNameLookup_withSimilarGroupNames_matchesExactNameOnly() {
+        // Given
+        String baseGroupName = "test.group";
+        String[] similarGroupNames = {
+                "test.group.extended",
+                "test.groupsimilar",
+                "prefix.test.group"
+        };
+
+        // Create the base group and similar groups
+        ScimGroup baseGroup = new ScimGroup(null, baseGroupName, IdentityZone.getUaaZoneId());
+        jdbcScimGroupProvisioning.create(baseGroup, IdentityZone.getUaaZoneId());
+
+        for (String similarName : similarGroupNames) {
+            ScimGroup similarGroup = new ScimGroup(null, similarName, IdentityZone.getUaaZoneId());
+            jdbcScimGroupProvisioning.create(similarGroup, IdentityZone.getUaaZoneId());
+        }
+
+        // Create user with just the base group
+        UaaUser testUser = new UaaUser("exactmatchuser", "password", "test@test.org", "Test", "User");
+        UaaUser userWithGroup = testUser.authorities(AuthorityUtils.commaSeparatedStringToAuthorityList(baseGroupName));
+
+        ScimUserBootstrap bootstrap = new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(userWithGroup), false, emptyList(), false);
+
+        // When
+        bootstrap.afterPropertiesSet();
+
+        // Then
+        List<ScimUser> users = jdbcScimUserProvisioning.query("userName eq \"exactmatchuser\"", IdentityZone.getUaaZoneId());
+        ScimUser user = users.getFirst();
+
+        Set<ScimGroup> userGroups = jdbcScimGroupMembershipManager.getGroupsWithMember(user.getId(), true, IdentityZone.getUaaZoneId());
+        Set<String> actualGroupNames = userGroups.stream().map(ScimGroup::getDisplayName).collect(Collectors.toSet());
+
+        Assertions.assertThat(actualGroupNames)
+                .contains(baseGroupName)
+                .doesNotContain(similarGroupNames);
+    }
 }
