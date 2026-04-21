@@ -205,14 +205,14 @@
     </bean>
 
     <!-- SAML 2.0 WebSSO Assertion Consumer -->
-    <bean id="webSSOprofileConsumer" class="org.springframework.security.saml.websso.WebSSOProfileConsumerImpl">
+    <bean id="webSSOprofileConsumer" class="org.cloudfoundry.identity.uaa.provider.saml.UaaWebSSOProfileConsumerImpl">
         <property name="maxAuthenticationAge" ref="samlMaxAuthenticationAge"/>
         <property name="metadata" ref="metadata"/>
         <property name="processor" ref="processor"/>
     </bean>
 
     <!-- SAML 2.0 Holder-of-Key WebSSO Assertion Consumer -->
-    <bean id="hokWebSSOprofileConsumer" class="org.springframework.security.saml.websso.WebSSOProfileConsumerHoKImpl">
+    <bean id="hokWebSSOprofileConsumer" class="org.cloudfoundry.identity.uaa.provider.saml.UaaWebSSOProfileConsumerHoKImpl">
         <property name="maxAuthenticationAge" ref="samlMaxAuthenticationAge"/>
         <property name="metadata" ref="metadata"/>
         <property name="processor" ref="processor"/>
@@ -225,7 +225,7 @@
     </bean>
 
     <!-- SAML 2.0 Holder-of-Key Web SSO profile -->
-    <bean id="hokWebSSOProfile" class="org.springframework.security.saml.websso.WebSSOProfileConsumerHoKImpl">
+    <bean id="hokWebSSOProfile" class="org.cloudfoundry.identity.uaa.provider.saml.UaaWebSSOProfileConsumerHoKImpl">
         <property name="maxAuthenticationAge" ref="samlMaxAuthenticationAge"/>
         <property name="metadata" ref="metadata"/>
         <property name="processor" ref="processor"/>
