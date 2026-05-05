@@ -4,6 +4,14 @@ import java.text.SimpleDateFormat
 
 buildscript {
   repositories {
+    maven {
+      name = "UAA Artifactory"
+      url = "${artifactoryUrl}/${artifactoryProject}"
+      credentials {
+          username = project.findProperty("artifactory_user") ?: System.getenv("ARTIFACTORY_USER")
+          password = project.findProperty("artifactory_password") ?: System.getenv("ARTIFACTORY_PASSWORD")
+      }
+    }
     mavenCentral()
   }
 
