@@ -34,8 +34,10 @@ dependencies {
     implementation(libraries.xmlSecurity)
     implementation(libraries.springSessionJdbc)
 
-    implementation(libraries.bouncyCastleProv)
-    implementation(libraries.bouncyCastlePkix)
+    implementation(libraries.bouncyCastleFipsProv)
+    implementation(libraries.bouncyCastlePkixFips)
+    implementation(libraries.bouncyCastleTlsFips)
+    implementation(libraries.bouncyCastleUtilFips)
 
     implementation(libraries.guava)
 
