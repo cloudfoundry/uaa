@@ -37,6 +37,7 @@ ext["spring-framework.version"] = "${versions.springFrameworkVersion}" // Mainta
 ext["spring-security.version"] = "${versions.springSecurityVersion}" // Maintain spring until upgrade to spring boot 3.x, https://github.com/cloudfoundry/uaa/issues/2115
 ext["tomcat.version"] = "${versions.tomcatCargoVersion}" // Maintain tomcat until upgrade to spring boot 3.x, https://github.com/cloudfoundry/uaa/issues/2115
 ext["commons-lang3.version"] = "3.18.0"
+ext["log4j2.version"] = "2.25.4" // Upgrade from 2.17.2 to 2.25.4
 
 ext {
     tomcatCargoVersion = "${versions.tomcatCargoVersion}"
