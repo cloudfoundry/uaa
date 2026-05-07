@@ -60,6 +60,7 @@ libraries.braveInstrumentationSpringWebmvc = "io.zipkin.brave:brave-instrumentat
 libraries.braveContextSlf4j = "io.zipkin.brave:brave-context-slf4j:${versions.braveVersion}"
 libraries.commonsCodec = "commons-codec:commons-codec:1.19.0"
 libraries.commonsIo = "commons-io:commons-io:2.20.0"
+libraries.commonsLang3 = "org.apache.commons:commons-lang3"
 libraries.dumbster = "dumbster:dumbster:1.6"
 libraries.eclipseJgit = "org.eclipse.jgit:org.eclipse.jgit:7.3.0.202506031305-r"
 libraries.flywayCore = "org.flywaydb:flyway-core"

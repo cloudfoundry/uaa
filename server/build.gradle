@@ -24,11 +24,14 @@ dependencies {
     implementation(libraries.springSecurityConfig)
     implementation(libraries.springBootStarterMail)
     implementation(libraries.owaspEsapi) {
-        transitive = false
+        exclude(group: "commons-lang", module: "commons-lang")
+        exclude(group: "org.apache.commons", module: "commons-collections4")
+        exclude(group: "xml-apis", module: "xml-apis")
     }
     implementation(libraries.springSecuritySaml) {
         exclude(module: "bcprov-ext-jdk15on")
         exclude(module: "xalan")
+        exclude(group: "commons-lang", module: "commons-lang")
     }
     implementation(libraries.jodaTime)
     implementation(libraries.xmlSecurity)
@@ -119,6 +122,7 @@ dependencies {
     testImplementation(libraries.awaitility)
 
     implementation(libraries.commonsIo)
+    implementation(libraries.commonsLang3)
 }
 
 configurations.all {
