@@ -148,7 +148,7 @@ libraries.apacheHttpClient = "org.apache.httpcomponents:httpclient:4.5.14"
 libraries.jacocoAgent = "org.jacoco:org.jacoco.agent:0.8.14"
 
 // gradle plugins
-libraries.testRetryPlugin = "org.gradle:test-retry-gradle-plugin:1.6.2"
+libraries.testRetryPlugin = "org.gradle:test-retry-gradle-plugin:1.6.4"
 libraries.cargoGradlePlugin = "com.bmuschko:gradle-cargo-plugin:2.9.0"
 libraries.springBootGradlePlugin = "org.springframework.boot:spring-boot-gradle-plugin:${versions.springBootVersion}"
 libraries.springDependencyMangementGradlePlugin = "io.spring.gradle:dependency-management-plugin"
