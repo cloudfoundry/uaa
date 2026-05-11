@@ -1,12 +1,11 @@
 package org.cloudfoundry.identity.uaa.oauth.openid;
 
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
-import org.joda.time.DateTime;
-import org.joda.time.DateTimeUtils;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
@@ -35,15 +34,15 @@ public class IdTokenSerializationTest {
             add("acr2");
         }};
 
-        DateTimeUtils.setCurrentMillisFixed(1000L);
+        Date fixedDate = new Date(1000L);
 
         idToken = new IdToken(
             "sub",
             newArrayList("aud"),
             "iss",
-            DateTime.now().toDate(),
-            DateTime.now().toDate(),
-            DateTime.now().toDate(),
+            fixedDate,
+            fixedDate,
+            fixedDate,
             amr,
             acr,
             "azp",
@@ -63,11 +62,6 @@ public class IdTokenSerializationTest {
             "origin",
             "some-uuid",
             "revSig");
-    }
-
-    @After
-    public void teardown() {
-        DateTimeUtils.setCurrentMillisSystem();
     }
 
     @Test
@@ -102,12 +96,13 @@ public class IdTokenSerializationTest {
 
     @Test
     public void testSerializingIdToken_omitNullValues() {
+        Date fixedDate = new Date(1000L);
         idToken = new IdToken(
             "sub",
             newArrayList("aud"),
             "iss",
-            DateTime.now().toDate(),
-            DateTime.now().toDate(),
+            fixedDate,
+            fixedDate,
             null,
             null,
             null,

@@ -21,8 +21,6 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.joda.time.DateTime;
-
 import java.math.BigInteger;
 import java.security.*;
 import java.security.cert.CertificateEncodingException;
@@ -49,7 +47,7 @@ public class SocketUtils {
 
             BigInteger serial = BigInteger.valueOf(System.currentTimeMillis());
 
-            Date notAfter = new DateTime(issueDate).plusSeconds((int) validForSeconds).toDate();
+            Date notAfter = Date.from(issueDate.toInstant().plusSeconds(validForSeconds));
             X509v3CertificateBuilder certGen = new JcaX509v3CertificateBuilder(builder.build(),
                     serial, issueDate, notAfter, builder.build(), keyPair.getPublic());
             ContentSigner sigGen = new JcaContentSignerBuilder(signatureAlgorithm)

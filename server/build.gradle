@@ -33,7 +33,6 @@ dependencies {
         exclude(module: "xalan")
         exclude(group: "commons-lang", module: "commons-lang")
     }
-    implementation(libraries.jodaTime)
     implementation(libraries.xmlSecurity)
     implementation(libraries.springSessionJdbc)
 
