@@ -3,11 +3,12 @@ package org.cloudfoundry.identity.uaa.zone;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.access.AccessDeniedException;
 
-import static org.cloudfoundry.identity.uaa.util.AssertThrowsWithMessage.assertThrowsWithMessageThat;
-import static org.hamcrest.Matchers.is;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DenyAccessToUaaAdviceTest {
 
@@ -28,17 +29,17 @@ class DenyAccessToUaaAdviceTest {
 
         @Test
         void checkIdentityZone() {
-            assertThrowsWithMessageThat(AccessDeniedException.class,
-                    () -> denyAccessToUaaAdvice.checkIdentityZone(identityZone),
-                    is("Access to UAA is not allowed."));
+            assertThatThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZone(identityZone))
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage("Access to UAA is not allowed.");
         }
 
         @Test
         void checkIdentityZoneId() {
-
-            assertThrowsWithMessageThat(AccessDeniedException.class,
-                    () -> denyAccessToUaaAdvice.checkIdentityZoneId(identityZone.getId()),
-                    is("Access to UAA is not allowed."));
+            String id = identityZone.getId();
+            assertThatThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZoneId(id))
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage("Access to UAA is not allowed.");
         }
     }
 
@@ -53,15 +54,49 @@ class DenyAccessToUaaAdviceTest {
 
         @Test
         void checkIdentityZone_isNotUaa() {
-            assertDoesNotThrow(() -> denyAccessToUaaAdvice.checkIdentityZone(identityZone));
-            assertDoesNotThrow(() -> denyAccessToUaaAdvice.checkIdentityZone(null));
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZone(identityZone));
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZone(null));
+        }
+
+        @Test
+        void checkIdentityZone_zoneWithNullId_isNotUaa() {
+            IdentityZone zoneWithNullId = new IdentityZone();
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZone(zoneWithNullId));
         }
 
         @Test
         void checkIdentityZoneId_isNotUaa() {
-            assertDoesNotThrow(() -> denyAccessToUaaAdvice.checkIdentityZoneId(identityZone.getId()));
-            assertDoesNotThrow(() -> denyAccessToUaaAdvice.checkIdentityZoneId(""));
-            assertDoesNotThrow(() -> denyAccessToUaaAdvice.checkIdentityZoneId(null));
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZoneId(identityZone.getId()));
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZoneId(""));
+            assertThatNoException().isThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZoneId(null));
+        }
+    }
+
+    /**
+     * On case-insensitive databases (default MySQL collations), a WHERE id = 'UAA' lookup
+     * resolves to the system-zone row stored as 'uaa'. These tests verify that the advice
+     * blocks all case variants of "uaa", closing the authorization bypass reported in
+     * .agent/report.md.
+     */
+    @Nested
+    class WhenZoneIdIsCaseVariantOfUaa {
+
+        @ParameterizedTest(name = "checkIdentityZone blocks id=''{0}''")
+        @ValueSource(strings = {"UAA", "Uaa", "uAA", "uAa", "UaA", "UAa"})
+        void checkIdentityZone_deniesAccess(String caseVariant) {
+            IdentityZone zone = new IdentityZone();
+            zone.setId(caseVariant);
+            assertThatThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZone(zone))
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage("Access to UAA is not allowed.");
+        }
+
+        @ParameterizedTest(name = "checkIdentityZoneId blocks id=''{0}''")
+        @ValueSource(strings = {"UAA", "Uaa", "uAA", "uAa", "UaA", "UAa"})
+        void checkIdentityZoneId_deniesAccess(String caseVariant) {
+            assertThatThrownBy(() -> denyAccessToUaaAdvice.checkIdentityZoneId(caseVariant))
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage("Access to UAA is not allowed.");
         }
     }
 }
