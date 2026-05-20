@@ -11,10 +11,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Arrays;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.cloudfoundry.identity.uaa.zone.IdentityZoneValidator.Mode.CREATE;
 import static org.cloudfoundry.identity.uaa.zone.IdentityZoneValidator.Mode.DELETE;
 import static org.cloudfoundry.identity.uaa.zone.IdentityZoneValidator.Mode.MODIFY;
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.reset;
@@ -46,12 +47,9 @@ public class GeneralIdentityZoneValidatorTests {
         IdentityZone uaaZone = IdentityZoneHolder.getUaaZone();
         uaaZone.setActive(false);
         for (IdentityZoneValidator.Mode mode : Arrays.asList(CREATE, MODIFY, DELETE)) {
-            try {
-                validator.validate(uaaZone, mode);
-                fail();
-            } catch (InvalidIdentityZoneDetailsException e) {
-                assertEquals("The default zone cannot be set inactive.", e.getMessage());
-            }
+            assertThatThrownBy(() -> validator.validate(uaaZone, mode))
+                    .isInstanceOf(InvalidIdentityZoneDetailsException.class)
+                    .hasMessage("The default zone cannot be set inactive.");
         }
     }
 
@@ -79,7 +77,7 @@ public class GeneralIdentityZoneValidatorTests {
     }
 
     @Test
-    public void otherZoneInactiveSucceeds() throws InvalidIdentityZoneConfigurationException, InvalidIdentityZoneDetailsException {
+    void otherZoneInactiveSucceeds() throws InvalidIdentityZoneConfigurationException, InvalidIdentityZoneDetailsException {
         IdentityZone zone = MultitenancyFixture.identityZone("id", "domain");
         IdentityZoneConfiguration config = new IdentityZoneConfiguration();
         zone.setConfig(config);
