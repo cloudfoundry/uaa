@@ -15,24 +15,32 @@
 package org.cloudfoundry.identity.statsd;
 
 import com.timgroup.statsd.NonBlockingStatsDClient;
-import java.lang.management.ManagementFactory;
-import java.util.Calendar;
-import java.util.Date;
+import com.timgroup.statsd.StatsDClient;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.SchedulingConfigurer;
+
+import java.lang.management.ManagementFactory;
+import java.util.Calendar;
+import java.util.Date;
 
 @Configuration
 @EnableScheduling
 public class StatsdConfiguration {
 
   @Bean
-  public UaaMetricsEmitter statsDClientWrapper() {
+  public StatsDClient statsDClient() {
+    return new NonBlockingStatsDClient("uaa", "localhost", 8125);
+  }
+
+  @Bean
+  public UaaMetricsEmitter statsDClientWrapper(StatsDClient statsDClient) {
     return new UaaMetricsEmitter(
-        new MetricsUtils(),
-        new NonBlockingStatsDClient("uaa", "localhost", 8125),
-        ManagementFactory.getPlatformMBeanServer());
+      new MetricsUtils(),
+      statsDClient,
+      ManagementFactory.getPlatformMBeanServer()
+    );
   }
 
   @Bean
