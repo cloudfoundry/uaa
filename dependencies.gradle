@@ -21,7 +21,7 @@ versions.guavaVersion = "33.4.1-jre"
 versions.seleniumVersion = "4.43.0"
 versions.braveVersion = "6.3.1"
 versions.jacksonVersion = "2.21.3"
-versions.jacksonAnnotationsVersion = "2.21"
+versions.jacksonAnnotationsVersion = "2.22"
 versions.jsonPathVersion = "2.9.0"
 versions.awaitilityVersion = "4.3.0"
 
