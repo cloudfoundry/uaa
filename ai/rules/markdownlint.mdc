@@ -1,0 +1,43 @@
+---
+globs: "**/*.md"
+alwaysApply: true
+version: "1.1.0"
+url: "https://github.gwd.broadcom.net/MFD/cursor-best-practices/blob/main/msd-cursor-template/.cursor/rules/markdownlint.mdc"
+---
+# Markdownlint Auto-Fix Rules
+
+## Automatic Markdownlint Application
+
+When creating or updating any Markdown document (`.md` files), you MUST:
+
+1. **After creating a new Markdown file**: Automatically run markdownlint with auto-fix to ensure the file follows best practices
+2. **After updating an existing Markdown file**: Automatically run markdownlint with auto-fix to correct any linting issues introduced
+
+## Implementation
+
+- Use `npm run markdownlint` to automatically fix issues
+- The project has `markdownlint-cli2@0.19.1` installed as a devDependency in the root `package.json`
+- The `markdownlint` script is defined in `package.json` scripts section
+- **If the script fails** because it's not defined in `package.json`:
+  - Add script: `"markdownlint": "markdownlint-cli2 --fix"` to the `scripts` section
+  - Run: `npm install --save-dev markdownlint-cli2@0.19.1` to add and install the dependency
+
+## Workflow
+
+1. Create or edit the Markdown file
+2. Run `npm run markdownlint <file>` to auto-fix issues (can run in sandbox)
+3. Review the changes and ensure they don't alter the document's meaning
+4. If markdownlint reports unfixable issues, inform the user about them
+
+## Example Commands
+
+```bash
+# Fix a single file
+npm run markdownlint path/to/file.md
+
+# Fix all markdown files in the project (excluding node_modules)
+npm run markdownlint "**/*.md" "#node_modules"
+
+# Fix multiple specific files
+npm run markdownlint file1.md file2.md file3.md
+```
