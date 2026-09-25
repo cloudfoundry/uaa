@@ -192,6 +192,29 @@ public class JsonWebKeySetTests {
     }
 
     @Test
+    public void testIgnoreUnknownTopLevelProperties() {
+        // RFC 7517 section 5 permits additional top-level members alongside "keys" and requires
+        // parsers to ignore ones they don't recognize; some providers (e.g. Broadcom's STG OIDC
+        // provider) add a non-standard "serverTimestamp" member.
+        String jsonWithExtraTopLevelField = "{\n" +
+            "    \"keys\": [\n" +
+            "        {\n" +
+            "            \"alg\": \"RS256\",\n" +
+            "            \"e\": \"AQAB\",\n" +
+            "            \"kid\": \"legacy\",\n" +
+            "            \"kty\": \"RSA\",\n" +
+            "            \"n\": \"AMcWv4ogKaz625PU5cnCEJSZHZ0pXLumxrzHMSVLLOrHugnJ8nUlnI7NOiP1PlJ9Mirf3pqBsclZV9imE1qG9n_u4xeofF_5kf0EvWCT1jqQKdszlHrSB_CPJbX91A-M7Of03f3jN3YUmgUfB2r1CzTAG6CylQtlU1HGru96r9_P\",\n" +
+            "            \"use\": \"sig\",\n" +
+            "            \"value\": \"-----BEGIN PUBLIC KEY-----\\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHFr+KICms+tuT1OXJwhCUmR2d\\nKVy7psa8xzElSyzqx7oJyfJ1JZyOzToj9T5SfTIq396agbHJWVfYphNahvZ/7uMX\\nqHxf+ZH9BL1gk9Y6kCnbM5R60gfwjyW1/dQPjOzn9N394zd2FJoFHwdq9Qs0wBug\\nspULZVNRxq7veq/fzwIDAQAB\\n-----END PUBLIC KEY-----\"\n" +
+            "        }\n" +
+            "    ],\n" +
+            "    \"serverTimestamp\": 1790312816854\n" +
+            "}";
+        JsonWebKeySet<JsonWebKey> keys = JsonWebKeyHelper.deserialize(jsonWithExtraTopLevelField);
+        assertEquals(1, keys.getKeys().size());
+    }
+
+    @Test
     public void testJsonKeySetParseJson() throws ParseException {
         String jsonConfig = "{\"keys\":[{\"kty\":\"RSA\",\"e\":\"AQAB\",\"use\":\"sig\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"xMi4Z4FBfQEOdNYLmzxkYJvP02TSeapZMKMQo90JQRL07ttIKcDMP6pGcirOGSQWWBBpvdo5EnVOiNzViu9JCJP2IWbHJ4sRe0S1dySYdBRVV_ZkgWOrj7Cr2yT0ZVvCCzH7NAWmlA6LUV19Mnp-ugeGoxK-fsk8SRLS_Z9JdyxgOb3tPxdDas3MZweMZ6HqujoAAG9NASBGjFNXbhMckrEfecwm3OJzsjGFxhqXRqkTsGEHvzETMxfvSkTkldOzmErnjpwyoOPLrXcWIs1wvdXHakfVHSvyb3T4gm3ZfOOoUf6lrd2w1pF_PkA88NkjN2-W9fQmbUzNgVjEQiXo4w\"}]}";
         JsonWebKeySet<JsonWebKey> keys = JsonWebKeyHelper.parseConfiguration(jsonConfig);
