@@ -658,6 +658,16 @@ public class CheckTokenEndpointTests {
     }
 
     @Test
+    public void testAdditionalClaimsInResult() throws Exception {
+        tokenServices.setUaaTokenEnhancer(new TestTokenEnhancer());
+        OAuth2AccessToken accessToken = tokenServices.createAccessToken(authentication);
+        Claims result = endpoint.checkToken(accessToken.getValue(), Collections.emptyList(), request);
+        assertNotNull("custom claims added by a token enhancer must not be dropped", result.getAdditionalClaims());
+        assertEquals(Arrays.asList("admin", "editor"), result.getAdditionalClaims().get("ex_groups"));
+        assertTrue(result.getAdditionalClaims().containsKey("ex_prop"));
+    }
+
+    @Test
     public void testIssuerInResults() throws Exception {
         ReflectionTestUtils.setField(tokenEndpointBuilder, "issuer", "http://some.other.issuer");
         OAuth2AccessToken accessToken = tokenServices.createAccessToken(authentication);

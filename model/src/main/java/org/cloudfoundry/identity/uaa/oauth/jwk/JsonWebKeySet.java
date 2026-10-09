@@ -16,6 +16,7 @@
 package org.cloudfoundry.identity.uaa.oauth.jwk;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.ArrayList;
@@ -31,7 +32,12 @@ import java.util.Set;
 
 /**
  * See https://tools.ietf.org/html/rfc7517
+ *
+ * RFC 7517 section 5 permits additional top-level members in a JWK Set beyond "keys" and
+ * requires implementations to ignore any they don't understand, so unrecognized fields
+ * (e.g. some providers' non-standard "serverTimestamp") must not fail parsing.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class JsonWebKeySet<T extends JsonWebKey> {
 
     private static final String JSON_PROPERTY_KEYS = "keys";

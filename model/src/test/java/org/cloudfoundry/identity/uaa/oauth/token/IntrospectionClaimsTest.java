@@ -9,7 +9,9 @@ import java.text.ParseException;
 import java.util.Arrays;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasEntry;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,5 +47,15 @@ class IntrospectionClaimsTest {
     assertThat(INTROSPECTION_PAYLOAD.getClaimMap(), hasEntry("client_id", "login"));
     assertThat(INTROSPECTION_PAYLOAD.getClaimMap(), hasEntry("aud", Arrays.asList("openid", "login")));
     assertThat(INTROSPECTION_PAYLOAD.getClaimMap(), hasEntry("scope", Arrays.asList("openid")));
+  }
+
+  @Test
+  void unrecognizedClaimsAreCapturedAndFlattenedBackOut() {
+    IntrospectionClaims claims = JsonUtils.readValue(
+        "{\"jti\":\"abc\",\"unknown\":\"some-value\"}", IntrospectionClaims.class);
+
+    assertEquals("abc", claims.getJti());
+    assertThat(claims.getAdditionalClaims(), hasEntry("unknown", "some-value"));
+    assertThat(JsonUtils.writeValueAsString(claims), containsString("\"unknown\":\"some-value\""));
   }
 }
