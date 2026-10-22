@@ -17,6 +17,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
@@ -33,9 +34,16 @@ import java.util.HashSet;
 public class ScimUserJsonDeserializer extends JsonDeserializer<ScimUser> {
     @Override
     public ScimUser deserialize(JsonParser jp, DeserializationContext ctxt) throws IOException {
+        if (jp.getCurrentToken() != JsonToken.START_OBJECT && jp.getCurrentToken() != JsonToken.FIELD_NAME) {
+            throw MismatchedInputException.from(jp, ScimUser.class, "Expected a JSON object for a SCIM user");
+        }
         ScimUser user = new ScimUser();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.getCurrentToken() == JsonToken.FIELD_NAME) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, ScimUser.class, "Unexpected end of input in SCIM user");
+            }
+            if (token == JsonToken.FIELD_NAME) {
                 String fieldName = jp.getCurrentName();
                 jp.nextToken();
 

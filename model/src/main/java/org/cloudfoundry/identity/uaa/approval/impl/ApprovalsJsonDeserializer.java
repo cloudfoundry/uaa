@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
 
@@ -26,9 +27,16 @@ public class ApprovalsJsonDeserializer extends JsonDeserializer<Approval> {
 
     @Override
     public Approval deserialize(JsonParser jp, DeserializationContext ctxt) throws IOException {
+        if (jp.getCurrentToken() != JsonToken.START_OBJECT && jp.getCurrentToken() != JsonToken.FIELD_NAME) {
+            throw MismatchedInputException.from(jp, Approval.class, "Expected a JSON object for an approval");
+        }
         Approval approval = new Approval();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.getCurrentToken() == JsonToken.FIELD_NAME) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
+            }
+            if (token == JsonToken.FIELD_NAME) {
                 String fieldName = jp.getCurrentName();
                 jp.nextToken();
                 if ("userId".equalsIgnoreCase(fieldName)) {
@@ -43,6 +51,9 @@ public class ApprovalsJsonDeserializer extends JsonDeserializer<Approval> {
                     approval.setExpiresAt(jp.readValueAs(Date.class));
                 } else if ("lastUpdatedAt".equalsIgnoreCase(fieldName)) {
                     approval.setLastUpdatedAt(jp.readValueAs(Date.class));
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }
