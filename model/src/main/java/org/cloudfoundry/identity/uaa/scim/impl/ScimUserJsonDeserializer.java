@@ -103,16 +103,19 @@ public class ScimUserJsonDeserializer extends JsonDeserializer<ScimUser> {
                 } else if ("salt".equalsIgnoreCase(fieldName)) {
                     user.setSalt(jp.readValueAs(String.class));
                 } else if ("passwordLastModified".equalsIgnoreCase(fieldName)) {
+                    requireScalar(jp, "passwordLastModified");
                     if (jp.getValueAsString()!=null) {
                         user.setPasswordLastModified(JsonDateDeserializer.getDate(jp.getValueAsString(), jp.getCurrentLocation()));
                     }
                 } else if ("approvals".equalsIgnoreCase(fieldName)) {
                     user.setApprovals(new HashSet<>(Arrays.asList(jp.readValueAs(Approval[].class))));
                 } else if("lastLogonTime".equalsIgnoreCase(fieldName)) {
+                    requireScalar(jp, "lastLogonTime");
                     if(jp.getValueAsString() != null) {
                         user.setLastLogonTime(jp.getValueAsLong());
                     }
                 } else if("previousLogonTime".equalsIgnoreCase(fieldName)) {
+                    requireScalar(jp, "previousLogonTime");
                     if(jp.getValueAsString() != null) {
                         user.setPreviousLogonTime(jp.getValueAsLong());
                     }
@@ -125,4 +128,9 @@ public class ScimUserJsonDeserializer extends JsonDeserializer<ScimUser> {
         return user;
     }
 
+    private static void requireScalar(JsonParser jp, String fieldName) throws IOException {
+        if (jp.currentToken() == JsonToken.START_OBJECT || jp.currentToken() == JsonToken.START_ARRAY) {
+            throw MismatchedInputException.from(jp, ScimUser.class, "Expected a scalar value for " + fieldName);
+        }
+    }
 }

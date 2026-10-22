@@ -19,6 +19,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import org.springframework.security.core.GrantedAuthority;
 
 import java.io.IOException;
@@ -33,6 +34,9 @@ import static java.util.Collections.EMPTY_SET;
 public class UaaAuthenticationDeserializer extends JsonDeserializer<UaaAuthentication> implements UaaAuthenticationJsonBase {
     @Override
     public UaaAuthentication deserialize(JsonParser jp, DeserializationContext ctxt) throws IOException {
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.FIELD_NAME) {
+            throw MismatchedInputException.from(jp, UaaAuthentication.class, "Expected a JSON object for an authentication");
+        }
         UaaAuthenticationDetails details = null;
         UaaPrincipal princpal = null;
         List<? extends GrantedAuthority> authorities = EMPTY_LIST;
@@ -45,8 +49,12 @@ public class UaaAuthenticationDeserializer extends JsonDeserializer<UaaAuthentic
         long previousLoginSuccessTime = -1;
         String idpIdToken = null;
         Map<String,List<String>> userAttributes = EMPTY_MAP;
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.getCurrentToken() == JsonToken.FIELD_NAME) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, UaaAuthentication.class, "Unexpected end of input in authentication");
+            }
+            if (token == JsonToken.FIELD_NAME) {
                 String fieldName = jp.getCurrentName();
                 jp.nextToken();
                 if (NULL_STRING.equals(jp.getText())) {
@@ -75,6 +83,9 @@ public class UaaAuthenticationDeserializer extends JsonDeserializer<UaaAuthentic
                     previousLoginSuccessTime = jp.getLongValue();
                 } else if (IDP_ID_TOKEN.equals(fieldName)){
                     idpIdToken = jp.readValueAs(new TypeReference<String>() {});
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }
