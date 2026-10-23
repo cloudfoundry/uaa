@@ -59,13 +59,7 @@ dependencies {
         exclude(module: "ognl")
     }
 
-    implementation(libraries.unboundIdScimSdk) {
-        exclude(module: "servlet-api")
-        exclude(module: "commons-logging")
-        exclude(module: "httpclient")
-        exclude(module: "wink-client-apache-httpclient")
-        exclude(module: "json")
-    }
+    implementation(libraries.unboundIdScimSdk)
 
     implementation(libraries.hibernateValidator)
     implementation(libraries.flywayCore)

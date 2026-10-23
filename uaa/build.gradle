@@ -75,12 +75,8 @@ dependencies {
     }
     testImplementation(libraries.jsonAssert)
     testImplementation(libraries.jsonPathAssert)
-    testImplementation(libraries.unboundIdScimSdk) {
-        exclude(module: "servlet-api")
-        exclude(module: "commons-logging")
-        exclude(module: "httpclient")
-        exclude(module: "wink-client-apache-httpclient")
-    }
+    testImplementation(libraries.unboundIdScimSdk)
+    testImplementation(libraries.orgJson)
     testImplementation(libraries.springBootStarterLog4j2)
     testImplementation(libraries.springContextSupport)
     testImplementation(libraries.springSessionJdbc)

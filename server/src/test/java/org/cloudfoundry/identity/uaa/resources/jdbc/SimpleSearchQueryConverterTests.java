@@ -35,10 +35,17 @@ class SimpleSearchQueryConverterTests {
                 assertThrows(IllegalArgumentException.class, () -> converter.convert(query, null, false, "foo"))
                         .getMessage();
 
-        assertThat(message, containsString("Message: Invalid filter attributes"));
-        assertThat(message, containsString("an/**/invalid/**/attribute/**/and/**/1"));
-        assertThat(message, containsString("1"));
-        assertThat(message, containsString("\"1\""));
+        // the SCIM 2 parser rejects this malformed filter at parse time
+        assertThat(message, containsString("Invalid SCIM Filter"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "origin ne \"origin-value\"",
+            "not (origin eq \"origin-value\")"
+    })
+    void negationOperatorsAreNotSupported(final String query) {
+        assertThrows(IllegalArgumentException.class, () -> converter.convert(query, null, false, "foo"));
     }
 
     @ParameterizedTest

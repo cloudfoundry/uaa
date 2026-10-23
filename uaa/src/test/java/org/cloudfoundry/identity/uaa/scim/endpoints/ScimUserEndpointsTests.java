@@ -1,7 +1,6 @@
 package org.cloudfoundry.identity.uaa.scim.endpoints;
 
-import com.unboundid.scim.sdk.AttributePath;
-import com.unboundid.scim.sdk.SCIMFilter;
+import com.unboundid.scim2.common.filters.Filter;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
 import org.cloudfoundry.identity.uaa.account.UserAccountStatus;
 import org.cloudfoundry.identity.uaa.approval.Approval;
@@ -589,10 +588,10 @@ class ScimUserEndpointsTests {
     }
 
     @Test
-    void findGroupsAndApprovals() {
-        String isJoelOrDaleFilter = SCIMFilter.createOrFilter(asList(
-                SCIMFilter.createEqualityFilter(AttributePath.parse("id"), joel.getId()),
-                SCIMFilter.createEqualityFilter(AttributePath.parse("id"), dale.getId()))).toString();
+    void findGroupsAndApprovals() throws Exception {
+        String isJoelOrDaleFilter = Filter.or(
+                Filter.eq("id", joel.getId()),
+                Filter.eq("id", dale.getId())).toString();
 
         SearchResults<?> results = scimUserEndpoints.findUsers("id,groups,approvals", isJoelOrDaleFilter, null, "ascending", 1, 100);
         assertEquals(2, results.getTotalResults());

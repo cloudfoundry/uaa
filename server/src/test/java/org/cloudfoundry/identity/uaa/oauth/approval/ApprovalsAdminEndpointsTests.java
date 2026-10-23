@@ -1,8 +1,6 @@
 package org.cloudfoundry.identity.uaa.oauth.approval;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.unboundid.scim.sdk.AttributePath;
-import com.unboundid.scim.sdk.SCIMFilter;
 import org.cloudfoundry.identity.uaa.annotations.WithDatabaseContext;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
@@ -346,7 +344,8 @@ class ApprovalsAdminEndpointsTests {
     }
 
     private static String userIdFilter(String userId) {
-        return SCIMFilter.createEqualityFilter(AttributePath.parse("user_id"), userId).getFilterValue();
+        // getApprovals ignores the filter param; return userId as a passthrough value
+        return userId;
     }
 
 }
