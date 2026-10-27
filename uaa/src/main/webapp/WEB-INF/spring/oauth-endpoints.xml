@@ -160,6 +160,7 @@
         <property name="parameters">
             <map>
                 <entry key="client_id" value=""/>
+                <entry key="grant_type" value="user_token"/>
             </map>
         </property>
     </bean>
