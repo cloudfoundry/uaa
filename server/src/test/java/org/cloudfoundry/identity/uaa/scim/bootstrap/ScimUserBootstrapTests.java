@@ -1160,6 +1160,33 @@ class ScimUserBootstrapTests {
                 .containsExactlyInAnyOrder("openid", "uaa.user");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "x\" or displayName eq \"uaa.admin",
+            "x\" or displayName pr or displayName eq \"x",
+            "x\\\" or displayName eq \"uaa.admin"
+    })
+    void addToGroup_withFilterInjectionPayload_doesNotAddUserToOtherGroup(String payload) {
+        // Given - a privileged group that the payload tries to match through filter injection
+        if (jdbcScimGroupProvisioning.query("displayName eq \"uaa.admin\"", IdentityZone.getUaaZoneId()).isEmpty()) {
+            jdbcScimGroupProvisioning.create(new ScimGroup(null, "uaa.admin", IdentityZone.getUaaZoneId()), IdentityZone.getUaaZoneId());
+        }
+        String userName = "injectionuser" + Math.abs(payload.hashCode());
+        UaaUser user = new UaaUser(userName, "password", "test@test.org", "Test", "User")
+                .authorities(AuthorityUtils.createAuthorityList(payload));
+
+        // When - the payload is treated as a literal group name
+        new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(user), false, emptyList(), false).afterPropertiesSet();
+
+        // Then
+        ScimUser created = jdbcScimUserProvisioning.query("userName eq \"" + userName + "\"", IdentityZone.getUaaZoneId()).getFirst();
+        Set<String> groupNames = jdbcScimGroupMembershipManager.getGroupsWithMember(created.getId(), true, IdentityZone.getUaaZoneId())
+                .stream().map(ScimGroup::getDisplayName).collect(Collectors.toSet());
+        Assertions.assertThat(groupNames).contains(payload).doesNotContain("uaa.admin");
+    }
+
     @Test
     void groupNameLookup_withSimilarGroupNames_matchesExactNameOnly() {
         // Given
