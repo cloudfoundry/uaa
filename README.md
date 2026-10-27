@@ -74,7 +74,7 @@ Security OAuth that can do the heavy lifting if your client is Java.
 ## Quick Start
 
 Requirements:
-* Java 17
+* Java 21 to build (the built WAR runs on Java 21 or newer)
 
 If this works you are in business:
 

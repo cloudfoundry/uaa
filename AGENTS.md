@@ -75,6 +75,10 @@ headers; callers need `zones.<zone-id>.admin` scope).
 
 ### Build and run
 
+- **Build time: Java 21.** Newer JDKs (e.g. 25) fail under the Gradle 8.14 wrapper.
+- **Runtime: Java 21 or newer.** The code is compiled to Java 21 bytecode, so the
+  built WAR also runs on newer JVMs. Releases are deployed on Java 25.
+
 ```bash
 # Run the server (kills any existing UAA first)
 ./gradlew run
