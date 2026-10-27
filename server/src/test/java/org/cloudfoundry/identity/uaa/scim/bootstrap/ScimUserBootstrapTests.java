@@ -1187,6 +1187,37 @@ class ScimUserBootstrapTests {
         Assertions.assertThat(groupNames).contains(payload).doesNotContain("uaa.admin");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "victim\" or userName eq \"victim",
+            "nomatch\" or userName pr or userName eq \"victim",
+            "victim\\\" or userName eq \"victim"
+    })
+    void externalUserUpdate_withFilterInjectionInUsername_doesNotOverwriteOtherUser(String injectedUsername) {
+        // Given - an existing user that the injected username tries to match through filter injection
+        String origin = "testOrigin";
+        addIdentityProvider(jdbcTemplate, origin);
+        UaaUser victim = new UaaUser("victim", "password", "victim@test.org", "Victim", "User");
+        new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                Collections.singletonList(victim), false, emptyList(), false).afterPropertiesSet();
+        ScimUser before = jdbcScimUserProvisioning.query("userName eq \"victim\" and origin eq \"uaa\"", IdentityZone.getUaaZoneId()).getFirst();
+
+        // When - an external user with the injected username authenticates and the user is updated
+        UaaUser external = getUaaUser(new String[]{}, origin, "attacker@test.org", "Attacker", "User", "password", null,
+                new RandomValueStringGenerator().generate(), injectedUsername);
+        new ScimUserBootstrap(jdbcScimUserProvisioning, scimUserService,
+                jdbcScimGroupProvisioning, jdbcScimGroupMembershipManager,
+                emptyList(), false, emptyList(), false)
+                .onApplicationEvent(new ExternalGroupAuthorizationEvent(external, true, getAuthorities(new String[]{}), true));
+
+        // Then
+        ScimUser after = jdbcScimUserProvisioning.retrieve(before.getId(), IdentityZone.getUaaZoneId());
+        Assertions.assertThat(after.getUserName()).isEqualTo("victim");
+        Assertions.assertThat(after.getOrigin()).isEqualTo("uaa");
+        Assertions.assertThat(after.getPrimaryEmail()).isEqualTo("victim@test.org");
+    }
+
     @Test
     void groupNameLookup_withSimilarGroupNames_matchesExactNameOnly() {
         // Given

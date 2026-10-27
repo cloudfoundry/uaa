@@ -108,9 +108,8 @@ public class ScimUserBootstrap implements
         }
         StringBuilder filter = new StringBuilder();
         for (int i = deleteList.size() - 1; i >= 0; i--) {
-            filter.append("username eq \"");
-            filter.append(deleteList.get(i));
-            filter.append("\"");
+            filter.append("username eq ");
+            filter.append(escapeScimFilterValue(deleteList.get(i)));
             if (i > 0) {
                 filter.append(" or ");
             }
@@ -122,9 +121,9 @@ public class ScimUserBootstrap implements
     }
 
     private ScimUser getScimUser(UaaUser user) {
-        List<ScimUser> users = scimUserProvisioning.query("userName eq \"" + user.getUsername() + "\"" +
-                " and origin eq \"" +
-                (user.getOrigin() == null ? OriginKeys.UAA : user.getOrigin()) + "\"", IdentityZoneHolder.get().getId());
+        String origin = user.getOrigin() == null ? OriginKeys.UAA : user.getOrigin();
+        List<ScimUser> users = scimUserProvisioning.query("userName eq " + escapeScimFilterValue(user.getUsername()) +
+                " and origin eq " + escapeScimFilterValue(origin), IdentityZoneHolder.get().getId());
 
         if (users.isEmpty() && StringUtils.hasText(user.getId())) {
             try {
