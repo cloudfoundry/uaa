@@ -42,6 +42,7 @@ dependencies {
     implementation(libraries.bouncyCastleUtilFips)
 
     implementation(libraries.guava)
+    implementation(libraries.jsr305)
 
     implementation(libraries.aspectJRt)
     implementation(libraries.aspectJWeaver)
