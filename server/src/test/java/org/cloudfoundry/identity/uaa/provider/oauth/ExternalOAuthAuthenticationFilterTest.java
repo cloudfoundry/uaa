@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfException;
@@ -21,6 +22,7 @@ import javax.servlet.http.HttpSession;
 import java.io.IOException;
 import java.util.function.Consumer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -76,6 +78,44 @@ class ExternalOAuthAuthenticationFilterTest {
             externalOAuthAuthenticationFilter.doFilter(mockRequest, mockResponse, mockFilterChain);
             verify(mockFilterChain).doFilter(mockRequest, mockResponse);
             verify(successHandler).setSavedAccountOptionCookie(mockRequest, mockResponse, mockAuthentication);
+        }
+
+        @Test
+        void itPassesTheOriginToTheManagerEvenWithATrailingSlash() throws IOException, ServletException {
+            externalOAuthAuthenticationFilter = new ExternalOAuthAuthenticationFilter(externalOAuthAuthenticationManager, null);
+            HttpServletRequest mockRequest = mockRedirectRequest(ORIGIN_KEY, (request) -> {
+                when(request.getRequestURI()).thenReturn("/uaa/login/callback/" + ORIGIN_KEY + "/");
+                when(request.getServletPath()).thenReturn("/login/callback/" + ORIGIN_KEY + "/");
+                mockAuthenticationInRequest(request);
+                mockStateParamInRequest(request, OAUTH_STATE);
+                mockStateParamInSession(request.getSession(), ORIGIN_KEY, OAUTH_STATE);
+            });
+            HttpServletResponse mockResponse = mock(HttpServletResponse.class);
+
+            externalOAuthAuthenticationFilter.doFilter(mockRequest, mockResponse, mockFilterChain);
+
+            // a blank origin would select the machine-to-machine path that skips the audience check
+            ArgumentCaptor<ExternalOAuthCodeToken> token = ArgumentCaptor.forClass(ExternalOAuthCodeToken.class);
+            verify(externalOAuthAuthenticationManager).authenticate(token.capture());
+            assertThat(token.getValue().getOrigin()).isEqualTo(ORIGIN_KEY);
+        }
+
+        @Test
+        void itRejectsARequestWithoutAnOriginInThePathWithoutAuthenticating() throws IOException, ServletException {
+            externalOAuthAuthenticationFilter = new ExternalOAuthAuthenticationFilter(externalOAuthAuthenticationManager, null);
+            HttpServletRequest mockRequest = mockRedirectRequest("", (request) -> {
+                when(request.getServletPath()).thenReturn("/login/callback/");
+                mockAuthenticationInRequest(request);
+                mockStateParamInRequest(request, OAUTH_STATE);
+                mockStateParamInSession(request.getSession(), "", OAUTH_STATE);
+            });
+            HttpServletResponse mockResponse = mock(HttpServletResponse.class);
+
+            externalOAuthAuthenticationFilter.doFilter(mockRequest, mockResponse, mockFilterChain);
+
+            verify(externalOAuthAuthenticationManager, never()).authenticate(any());
+            verify(mockFilterChain, never()).doFilter(mockRequest, mockResponse);
+            verify(mockResponse).sendRedirect("/uaa/oauth_error");
         }
     }
 

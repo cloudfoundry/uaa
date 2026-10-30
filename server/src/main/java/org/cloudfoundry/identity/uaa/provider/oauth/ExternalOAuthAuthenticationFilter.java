@@ -1,6 +1,5 @@
 package org.cloudfoundry.identity.uaa.provider.oauth;
 
-import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.cloudfoundry.identity.uaa.authentication.UaaAuthenticationDetails;
 import org.cloudfoundry.identity.uaa.login.AccountSavingAuthenticationSuccessHandler;
@@ -92,7 +91,15 @@ public class ExternalOAuthAuthenticationFilter implements Filter {
   private boolean authenticationWasSuccessful(
       final HttpServletRequest request,
       final HttpServletResponse response) throws IOException {
-    final String origin = FilenameUtils.getName(request.getRequestURI());
+    // use the same parser as checkRequestStateParameter so the origin the CSRF state was validated for
+    // is the origin that gets authenticated; a blank origin must never reach the manager, because it
+    // selects the machine-to-machine path that skips the relying-party audience check
+    final String origin = UaaUrlUtils.extractPathVariableFromUrl(2, request.getServletPath());
+    if (!hasText(origin)) {
+      logger.error("ExternalOAuth callback rejected: no origin in request path");
+      redirectWithError(request, response, "Could not determine the identity provider from the request.");
+      return false;
+    }
     final String code = request.getParameter("code");
     final String idToken = request.getParameter("id_token");
     final String accessToken = request.getParameter("access_token");
@@ -122,12 +129,19 @@ public class ExternalOAuthAuthenticationFilter implements Filter {
       if (!hasText(message)) {
         message = ex.getClass().getSimpleName();
       }
-      final String errorMessage = String.format(
-              "There was an error when authenticating against the external identity provider: %s", message);
-      request.getSession().setAttribute("oauth_error", errorMessage);
-      response.sendRedirect(request.getContextPath() + "/oauth_error");
+      redirectWithError(request, response, message);
       return false;
     }
     return true;
+  }
+
+  private void redirectWithError(
+      final HttpServletRequest request,
+      final HttpServletResponse response,
+      final String message) throws IOException {
+    final String errorMessage = String.format(
+        "There was an error when authenticating against the external identity provider: %s", message);
+    request.getSession().setAttribute("oauth_error", errorMessage);
+    response.sendRedirect(request.getContextPath() + "/oauth_error");
   }
 }
