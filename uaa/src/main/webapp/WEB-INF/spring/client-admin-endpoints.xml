@@ -7,10 +7,26 @@
         http://www.springframework.org/schema/security https://www.springframework.org/schema/security/spring-security.xsd
         http://www.springframework.org/schema/beans https://www.springframework.org/schema/beans/spring-beans.xsd">
 
+    <!-- Must stay before the */secret and */clientjwt chains: the first matching chain wins -->
+    <http name="clientTxAdminSecurity" pattern="/oauth/clients/tx/**" create-session="stateless"
+          entry-point-ref="oauthAuthenticationEntryPoint"
+          use-expressions="true" authentication-manager-ref="emptyAuthenticationManager"
+          xmlns="http://www.springframework.org/schema/security">
+        <intercept-url pattern="/oauth/clients/tx/meta" method="GET" access="isFullyAuthenticated()"/>
+        <intercept-url pattern="/**"
+                       access="#oauth2.hasAnyScope('clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"/>
+        <custom-filter ref="oauthWithoutResourceAuthenticationFilter" before="PRE_AUTH_FILTER"/>
+        <access-denied-handler ref="oauthAccessDeniedHandler"/>
+        <expression-handler ref="oauthWebExpressionHandler"/>
+        <csrf disabled="true"/>
+    </http>
+
     <http name="clientSecretSecurity" pattern="/oauth/clients/*/secret" create-session="stateless"
           authentication-manager-ref="emptyAuthenticationManager" entry-point-ref="oauthAuthenticationEntryPoint"
           use-expressions="true"
           xmlns="http://www.springframework.org/schema/security">
+        <intercept-url pattern="/oauth/clients/restricted/secret" method="PUT"
+                       access="#oauth2.hasAnyScope('clients.write', 'clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"/>
         <intercept-url pattern="/oauth/clients/*/secret"
                        access="#oauth2.hasAnyScope('clients.secret', 'clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"/>
         <custom-filter ref="oauthWithoutResourceAuthenticationFilter" position="PRE_AUTH_FILTER"/>
@@ -23,28 +39,11 @@
           authentication-manager-ref="emptyAuthenticationManager" entry-point-ref="oauthAuthenticationEntryPoint"
           use-expressions="true"
           xmlns="http://www.springframework.org/schema/security">
+        <intercept-url pattern="/oauth/clients/restricted/clientjwt" method="PUT"
+                       access="#oauth2.hasAnyScope('clients.write', 'clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"/>
         <intercept-url pattern="/oauth/clients/*/clientjwt"
                        access="#oauth2.hasAnyScope('clients.trust', 'clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"/>
         <custom-filter ref="oauthWithoutResourceAuthenticationFilter" position="PRE_AUTH_FILTER"/>
-        <access-denied-handler ref="oauthAccessDeniedHandler"/>
-        <expression-handler ref="oauthWebExpressionHandler"/>
-        <csrf disabled="true"/>
-    </http>
-
-    <http name="clientTxAdminSecurity" pattern="/oauth/clients/tx/**" create-session="stateless"
-          entry-point-ref="oauthAuthenticationEntryPoint"
-          use-expressions="true" authentication-manager-ref="emptyAuthenticationManager"
-          xmlns="http://www.springframework.org/schema/security">
-        <intercept-url pattern="/**"
-                       access="#oauth2.hasAnyScope('clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"
-                       method="DELETE"/>
-        <intercept-url pattern="/**"
-                       access="#oauth2.hasAnyScope('clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"
-                       method="POST"/>
-        <intercept-url pattern="/**"
-                       access="#oauth2.hasAnyScope('clients.admin') or #oauth2.hasScopeInAuthZone('zones.{zone.id}.admin')"
-                       method="PUT"/>
-        <custom-filter ref="oauthWithoutResourceAuthenticationFilter" before="PRE_AUTH_FILTER"/>
         <access-denied-handler ref="oauthAccessDeniedHandler"/>
         <expression-handler ref="oauthWebExpressionHandler"/>
         <csrf disabled="true"/>
