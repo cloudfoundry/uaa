@@ -579,6 +579,53 @@ class ExternalOAuthAuthenticationManagerIT {
     }
 
     @Test
+    void self_referencing_oidc_idp_accepts_interactive_login_when_audience_contains_the_relying_party() {
+        // backward compatibility: a correctly configured self-referencing IdP keeps working
+        IdentityProvider<OIDCIdentityProviderDefinition> idpProvider = getProvider();
+        idpProvider.setType(OriginKeys.OIDC10);
+        idpProvider.getConfig().setIssuer(UAA_ISSUER_URL);
+        when(provisioning.retrieveByOrigin(eq(idpProvider.getOriginKey()), anyString())).thenReturn(idpProvider);
+
+        String username = RandomStringUtils.random(50);
+        claims.put("sub", username);
+        claims.put("iss", UAA_ISSUER_URL);
+        claims.put("origin", OriginKeys.UAA);
+        claims.put(ClaimConstants.AUD, Collections.singletonList("identity"));
+
+        CompositeToken token = getCompositeAccessToken();
+        xCodeToken.setIdToken(token.getIdTokenValue());
+        xCodeToken.setOrigin(idpProvider.getOriginKey());
+
+        var details = externalOAuthAuthenticationManager.getExternalAuthenticationDetails(xCodeToken);
+
+        assertThat(details.getUsername()).isEqualTo(username);
+    }
+
+    @Test
+    void self_referencing_oidc_idp_without_a_relying_party_id_keeps_working_for_interactive_login() {
+        // backward compatibility: a blank relyingPartyId is treated as not configured, as before
+        IdentityProvider<OIDCIdentityProviderDefinition> idpProvider = getProvider();
+        idpProvider.setType(OriginKeys.OIDC10);
+        idpProvider.getConfig().setIssuer(UAA_ISSUER_URL);
+        idpProvider.getConfig().setRelyingPartyId("  ");
+        when(provisioning.retrieveByOrigin(eq(idpProvider.getOriginKey()), anyString())).thenReturn(idpProvider);
+
+        String username = RandomStringUtils.random(50);
+        claims.put("sub", username);
+        claims.put("iss", UAA_ISSUER_URL);
+        claims.put("origin", OriginKeys.UAA);
+        claims.put(ClaimConstants.AUD, Collections.singletonList("cf"));
+
+        CompositeToken token = getCompositeAccessToken();
+        xCodeToken.setIdToken(token.getIdTokenValue());
+        xCodeToken.setOrigin(idpProvider.getOriginKey());
+
+        var details = externalOAuthAuthenticationManager.getExternalAuthenticationDetails(xCodeToken);
+
+        assertThat(details.getUsername()).isEqualTo(username);
+    }
+
+    @Test
     void jwt_bearer_style_token_exchange_is_exempt_from_self_referencing_audience_check() {
         // simulates the JWT Bearer grant / password-grant-with-id_token machine-to-machine path,
         // which omits the origin and lets resolveOriginProvider() resolve the registered IdP by
