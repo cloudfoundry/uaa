@@ -210,6 +210,12 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         IdentityProvider provider = null;
         ExternalOAuthCodeToken codeToken = (ExternalOAuthCodeToken) authentication;
 
+        // When the caller supplies an explicit origin (interactive browser callback: /login/callback/{origin}),
+        // bind the presented id_token to that IdP's relying party (audience).
+        // When origin is omitted (JWT Bearer/password-grant token exchange), skip the relying-party audience
+        // binding for self-referencing (UAA-issued) tokens to allow the intended token-chaining behavior.
+        boolean enforceRelyingPartyAudience = !isEmpty(codeToken.getOrigin());
+
         if (isEmpty(codeToken.getOrigin())) {
             provider = resolveOriginProvider(codeToken.getIdToken());
             codeToken.setOrigin(provider.getOriginKey());
@@ -228,7 +234,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         if (provider != null && provider.getConfig() instanceof AbstractExternalOAuthIdentityProviderDefinition config) {
             AuthenticationData authenticationData = new AuthenticationData();
 
-            Map<String, Object> claims = getClaimsFromToken(codeToken, provider);
+            Map<String, Object> claims = getClaimsFromToken(codeToken, provider, enforceRelyingPartyAudience);
 
             if (claims == null) {
                 return null;
@@ -562,7 +568,15 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
     protected <T extends AbstractExternalOAuthIdentityProviderDefinition<T>> Map<String, Object> getClaimsFromToken(
             ExternalOAuthCodeToken codeToken,
             final IdentityProvider<T> identityProvider
-    ){
+    ) {
+        return getClaimsFromToken(codeToken, identityProvider, true);
+    }
+
+    protected <T extends AbstractExternalOAuthIdentityProviderDefinition<T>> Map<String, Object> getClaimsFromToken(
+            ExternalOAuthCodeToken codeToken,
+            final IdentityProvider<T> identityProvider,
+            final boolean enforceRelyingPartyAudience
+    ) {
         String tokenFieldName = getTokenFieldName(identityProvider.getConfig());
         String token = getTokenFromCode(codeToken, identityProvider);
         if ("access_token".equals(tokenFieldName) && token != null && OAUTH20.equals(identityProvider.getType())) {
@@ -570,12 +584,20 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         } else {
             codeToken.setIdToken(token);
         }
-        return getClaimsFromToken(token, identityProvider);
+        return getClaimsFromToken(token, identityProvider, enforceRelyingPartyAudience);
     }
 
     protected <T extends AbstractExternalOAuthIdentityProviderDefinition<T>> Map<String, Object> getClaimsFromToken(
             String idToken,
             final IdentityProvider<T> identityProvider
+    ) {
+        return getClaimsFromToken(idToken, identityProvider, true);
+    }
+
+    protected <T extends AbstractExternalOAuthIdentityProviderDefinition<T>> Map<String, Object> getClaimsFromToken(
+            String idToken,
+            final IdentityProvider<T> identityProvider,
+            final boolean enforceRelyingPartyAudience
     ) {
         logger.debug("Extracting claims from id_token");
         if (idToken == null) {
@@ -641,7 +663,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             logger.debug(String.format("Request completed with status:%s", responseEntity.getStatusCode()));
             return responseEntity.getBody();
         } else {
-            JwtTokenSignedByThisUAA jwtToken = validateToken(idToken, config);
+            JwtTokenSignedByThisUAA jwtToken = validateToken(idToken, config, enforceRelyingPartyAudience);
             logger.debug("Decoding id_token");
             Jwt decodeIdToken = jwtToken.getJwt();
             logger.debug("Deserializing id_token claims");
@@ -660,7 +682,11 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         }
     }
 
-    private JwtTokenSignedByThisUAA validateToken(String idToken, AbstractExternalOAuthIdentityProviderDefinition config) {
+    private JwtTokenSignedByThisUAA validateToken(
+            String idToken,
+            AbstractExternalOAuthIdentityProviderDefinition config,
+            boolean enforceRelyingPartyAudience
+    ) {
         logger.debug("Validating id_token");
 
         JwtTokenSignedByThisUAA jwtToken;
@@ -668,6 +694,15 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         if (tokenEndpointBuilder.getTokenEndpoint(IdentityZoneHolder.get()).equals(config.getIssuer())) {
             List<SignatureVerifier> signatureVerifiers = getTokenKeyForUaaOrigin();
             jwtToken = buildIdTokenValidator(idToken, new ChainedSignatureVerifier(signatureVerifiers), keyInfoService);
+            if (enforceRelyingPartyAudience && hasText(config.getRelyingPartyId())) {
+                // an explicitly registered self-referencing OIDC IdP must still bind the id_token
+                // to its own relying party for an interactive login, otherwise any token signed by
+                // this UAA instance (issued to any client, for any purpose) would be accepted as
+                // this IdP's id_token. Machine-to-machine token exchanges (JWT Bearer grant,
+                // password grant with an id_token) are exempt: they already authenticate the
+                // calling client to /oauth/token directly.
+                jwtToken.checkAudience(config.getRelyingPartyId());
+            }
         } else {
             JsonWebKeySet<JsonWebKey> tokenKeyFromOAuth = getTokenKeyFromOAuth(config);
             jwtToken = buildIdTokenValidator(idToken, new ChainedSignatureVerifier(tokenKeyFromOAuth), keyInfoService)
