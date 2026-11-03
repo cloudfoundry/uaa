@@ -16,6 +16,9 @@ import org.cloudfoundry.identity.uaa.zone.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -40,6 +43,8 @@ import org.thymeleaf.TemplateEngine;
 
 import java.sql.Timestamp;
 
+import static org.cloudfoundry.identity.uaa.account.UaaResetPasswordService.FORGOT_PASSWORD_INTENT_PREFIX;
+import static org.cloudfoundry.identity.uaa.codestore.ExpiringCodeType.INVITATION;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.Assert.assertThat;
 import static org.mockito.Mockito.*;
@@ -272,7 +277,7 @@ class ResetPasswordControllerTest extends TestClassNullifier {
 
     @Test
     void testResetPasswordPage() throws Exception {
-        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), null, IdentityZoneHolder.get().getId());
+        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), FORGOT_PASSWORD_INTENT_PREFIX + "some-user-id", IdentityZoneHolder.get().getId());
         mockMvc.perform(get("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
             .andExpect(status().isOk())
             .andDo(print())
@@ -285,7 +290,7 @@ class ResetPasswordControllerTest extends TestClassNullifier {
 
     @Test
     void testResetPasswordPageWithPriorHeadRequest() throws Exception {
-        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), null, IdentityZoneHolder.get().getId());
+        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), FORGOT_PASSWORD_INTENT_PREFIX + "some-user-id", IdentityZoneHolder.get().getId());
         mockMvc.perform(head("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
                 .andExpect(status().isOk());
         mockMvc.perform(get("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
@@ -300,7 +305,7 @@ class ResetPasswordControllerTest extends TestClassNullifier {
 
     @Test
     void testResetPasswordPageDuplicate() throws Exception {
-        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), null, IdentityZoneHolder.get().getId());
+        ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), FORGOT_PASSWORD_INTENT_PREFIX + "some-user-id", IdentityZoneHolder.get().getId());
         mockMvc.perform(get("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
             .andExpect(status().isOk())
             .andExpect(view().name("reset_password"));
@@ -315,6 +320,36 @@ class ResetPasswordControllerTest extends TestClassNullifier {
             .andExpect(status().isUnprocessableEntity())
             .andExpect(view().name("forgot_password"))
             .andExpect(model().attribute("message_code", "bad_code"));
+    }
+
+    @Test
+    void resetPasswordPageWithInvitationCodeReturns422() throws Exception {
+        ExpiringCode inviteCode = codeStore.generateCode(
+                "{\"user_id\":\"some-user-id\",\"client_id\":\"invite-client\",\"created_new_user\":\"false\"}",
+                new Timestamp(System.currentTimeMillis() + 1000000),
+                INVITATION.name(),
+                IdentityZoneHolder.get().getId());
+
+        mockMvc.perform(get("/reset_password").param("code", inviteCode.getCode()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(view().name("forgot_password"))
+                .andExpect(model().attribute("message_code", "bad_code"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {FORGOT_PASSWORD_INTENT_PREFIX + "another-user-id"})
+    void resetPasswordPageWithInvalidIntentReturns422(String intent) throws Exception {
+        ExpiringCode code = codeStore.generateCode(
+                "{\"user_id\":\"some-user-id\"}",
+                new Timestamp(System.currentTimeMillis() + 1000000),
+                intent,
+                IdentityZoneHolder.get().getId());
+
+        mockMvc.perform(get("/reset_password").param("code", code.getCode()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(view().name("forgot_password"))
+                .andExpect(model().attribute("message_code", "bad_code"));
     }
 
     @EnableWebMvc

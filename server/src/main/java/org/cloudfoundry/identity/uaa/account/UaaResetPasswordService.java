@@ -86,6 +86,11 @@ public class UaaResetPasswordService implements ResetPasswordService, Applicatio
     }
 
     private ResetPasswordResponse changePasswordCodeAuthenticated(ExpiringCode expiringCode, String newPassword) {
+        final String invalidCodeMessage = "Sorry, your reset password link is no longer valid. Please request a new one";
+        String intent = expiringCode.getIntent();
+        if (intent == null || !intent.startsWith(FORGOT_PASSWORD_INTENT_PREFIX)) {
+            throw new InvalidCodeException("invalid_code", invalidCodeMessage, UNPROCESSABLE_ENTITY.value());
+        }
         String userId;
         String userName;
         Date passwordLastModified;
@@ -95,9 +100,12 @@ public class UaaResetPasswordService implements ResetPasswordService, Applicatio
         try {
             change = JsonUtils.readValue(expiringCode.getData(), PasswordChange.class);
         } catch (JsonUtils.JsonUtilException x) {
-            throw new InvalidCodeException("invalid_code", "Sorry, your reset password link is no longer valid. Please request a new one", 422);
+            throw new InvalidCodeException("invalid_code", invalidCodeMessage, UNPROCESSABLE_ENTITY.value());
         }
         userId = change.getUserId();
+        if (!intent.equals(FORGOT_PASSWORD_INTENT_PREFIX + userId)) {
+            throw new InvalidCodeException("invalid_code", invalidCodeMessage, UNPROCESSABLE_ENTITY.value());
+        }
         userName = change.getUsername();
         passwordLastModified = change.getPasswordModifiedTime();
         clientId = change.getClientId();
