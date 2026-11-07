@@ -39,6 +39,7 @@ import org.junit.Test;
 import org.springframework.http.*;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
+import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -79,6 +80,9 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
 
     private ScimUser user;
 
+    // a user of another origin: the login client may authenticate it by user_id, but not a user of the uaa origin
+    private ScimUser externalUser;
+
     @Before
     public void createRestTemplate() {
 
@@ -111,29 +115,13 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
             }
         });
         user = createUser(new RandomValueStringGenerator().generate(), "openiduser", "openidlast", "test@openid,com",true).getBody();
+        externalUser = createUser(new RandomValueStringGenerator().generate(), "openiduser", "openidlast", "test@openid,com", true, OriginKeys.LOGIN_SERVER).getBody();
     }
 
     @Test
     public void testOpenIdTokenUsingLoginClientOauthTokenEndpoint() {
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
-
-        LinkedMultiValueMap<String, String> postBody = new LinkedMultiValueMap<>();
-        postBody.add("client_id", "app");
-        postBody.add("client_secret", "appclientsecret");
-        postBody.add("redirect_uri", "https://uaa.cloudfoundry.com/redirect/cf");
-        postBody.add("response_type", "token id_token");
-        postBody.add("grant_type", "password");
-        postBody.add("source", "login");
-        postBody.add("user_id", user.getId());
-        postBody.add("add_new", "false");
-
-
-        ResponseEntity<Map> responseEntity = loginClient.exchange(serverRunning.getBaseUrl() + "/oauth/token",
-            HttpMethod.POST,
-            new HttpEntity<>(postBody, headers),
-            Map.class);
+        ResponseEntity<Map> responseEntity = loginClientTokenRequest(externalUser.getId());
 
         assertEquals(HttpStatus.OK, responseEntity.getStatusCode());
 
@@ -151,6 +139,34 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
             "openid",
             "cloud_controller.read"
         ));
+    }
+
+    @Test
+    public void testOpenIdTokenUsingLoginClientOauthTokenEndpointIsRefusedForAUaaOriginUser() {
+
+        ResponseEntity<Map> responseEntity = loginClientTokenRequest(user.getId());
+
+        assertEquals(HttpStatus.UNAUTHORIZED, responseEntity.getStatusCode());
+    }
+
+    private ResponseEntity<Map> loginClientTokenRequest(String userId) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+
+        LinkedMultiValueMap<String, String> postBody = new LinkedMultiValueMap<>();
+        postBody.add("client_id", "app");
+        postBody.add("client_secret", "appclientsecret");
+        postBody.add("redirect_uri", "https://uaa.cloudfoundry.com/redirect/cf");
+        postBody.add("response_type", "token id_token");
+        postBody.add("grant_type", "password");
+        postBody.add("source", "login");
+        postBody.add("user_id", userId);
+        postBody.add("add_new", "false");
+
+        return loginClient.exchange(serverRunning.getBaseUrl() + "/oauth/token",
+            HttpMethod.POST,
+            new HttpEntity<>(postBody, headers),
+            Map.class);
     }
 
     @Test
@@ -181,6 +197,27 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
         doOpenIdHybridFlowIdTokenAndReturnCode(new HashSet<>(Arrays.asList("id_token","code")), ".+id_token=.+code=.+");
         //approved using login client
         doOpenIdHybridFlowForLoginClient(new HashSet<>(Arrays.asList("id_token","code")), ".+id_token=.+code=.+");
+    }
+
+    @Test
+    public void testOpenIdHybridFlowForLoginClientIsRefusedForAUaaOriginUserTokenAndCode() {
+        assertHybridFlowForLoginClientIsRefusedForAUaaOriginUser("token", "code");
+    }
+
+    @Test
+    public void testOpenIdHybridFlowForLoginClientIsRefusedForAUaaOriginUserTokenAndIdTokenAndCode() {
+        assertHybridFlowForLoginClientIsRefusedForAUaaOriginUser("token", "id_token", "code");
+    }
+
+    @Test
+    public void testOpenIdHybridFlowForLoginClientIsRefusedForAUaaOriginUserIdTokenAndCode() {
+        assertHybridFlowForLoginClientIsRefusedForAUaaOriginUser("id_token", "code");
+    }
+
+    private void assertHybridFlowForLoginClientIsRefusedForAUaaOriginUser(String... responseTypes) {
+        ResponseEntity<Map> result = postHybridFlowAsLoginClient(new HashSet<>(Arrays.asList(responseTypes)), user.getId(), null);
+
+        assertEquals(HttpStatus.UNAUTHORIZED, result.getStatusCode());
     }
 
     @Test
@@ -342,9 +379,28 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
     }
 
     private void doOpenIdHybridFlowForLoginClient(Set<String> responseTypes, String responseTypeMatcher) {
+        AuthorizationCodeResourceDetails resource = testAccounts.getDefaultAuthorizationCodeResource();
+
+        ResponseEntity<Map> result = postHybridFlowAsLoginClient(responseTypes, externalUser.getId(), null);
+        if (result.getStatusCode() == HttpStatus.OK) {
+            // the user has not approved the client yet: the user approves, with the cookie of the first step
+            String cookie = result.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";")[0];
+            result = postHybridFlowAsLoginClient(responseTypes, externalUser.getId(), cookie);
+        }
+
+        assertEquals(HttpStatus.FOUND, result.getStatusCode());
+        String location = UriUtils.decode(result.getHeaders().getLocation().toString(), "UTF-8");
+        assertTrue("Wrong location: " + location,
+            location.matches(resource.getPreEstablishedRedirectUri() + responseTypeMatcher));
+    }
+
+    private ResponseEntity<Map> postHybridFlowAsLoginClient(Set<String> responseTypes, String userId, String approvalCookie) {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setAccept(Arrays.asList(MediaType.APPLICATION_JSON, MediaType.ALL));
+        if (approvalCookie != null) {
+            headers.add(HttpHeaders.COOKIE, approvalCookie);
+        }
 
         AuthorizationCodeResourceDetails resource = testAccounts.getDefaultAuthorizationCodeResource();
 
@@ -362,10 +418,11 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
         String redirectUri = resource.getPreEstablishedRedirectUri();
         String clientSecret = resource.getClientSecret();
         String uri = serverRunning.getUrl("/oauth/authorize?response_type={response_type}&"+
-            "state={state}&client_id={client_id}&client_secret={clientSecret}&redirect_uri={redirect_uri}&source=login&user_id={userId}&add_new=false");
+            "state={state}&client_id={client_id}&client_secret={clientSecret}&redirect_uri={redirect_uri}&source=login&user_id={userId}&add_new=false" +
+            (approvalCookie != null ? "&user_oauth_approval=true" : ""));
 
         HttpEntity<Void> request = new HttpEntity<>(null, headers);
-        ResponseEntity<Map> result = loginClient.exchange(
+        return loginClient.exchange(
             serverRunning.getUrl(uri),
             HttpMethod.POST,
             request,
@@ -375,14 +432,7 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
             clientId,
             clientSecret,
             redirectUri,
-            user.getId());
-
-        assertEquals(HttpStatus.FOUND, result.getStatusCode());
-        String location = UriUtils.decode(result.getHeaders().getLocation().toString(), "UTF-8");
-        assertTrue("Wrong location: " + location,
-            location.matches(resource.getPreEstablishedRedirectUri() + responseTypeMatcher));
-
-
+            userId);
     }
 
     private void exchangeCodeForToken(String clientId, String redirectUri, String clientSecret, String value, MultiValueMap<String, String> formData) {
@@ -406,7 +456,15 @@ public class OpenIdTokenAuthorizationWithApprovalIntegrationTests {
 
     private ResponseEntity<ScimUser> createUser(String username, String firstName, String lastName,
                     String email, boolean verified) {
+        return createUser(username, firstName, lastName, email, verified, null);
+    }
+
+    private ResponseEntity<ScimUser> createUser(String username, String firstName, String lastName,
+                    String email, boolean verified, String origin) {
         ScimUser user = new ScimUser();
+        if (origin != null) {
+            user.setOrigin(origin);
+        }
         user.setUserName(username);
         user.setName(new ScimUser.Name(firstName, lastName));
         user.addEmail(email);
