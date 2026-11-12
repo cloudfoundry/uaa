@@ -70,6 +70,9 @@ public class DefaultIntegrationTestConfig {
           "--allow-insecure-localhost",
           "--no-sandbox",
           "--disable-gpu",
+          // Keep these features in one flag: Chrome honors only the last --disable-features flag.
+          // The test identity provider uses HTTP, so disable automatic HTTPS upgrades.
+          "--disable-features=TranslateUI,RendererScheduling,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
           "--remote-allow-origins=*"
         );
 
