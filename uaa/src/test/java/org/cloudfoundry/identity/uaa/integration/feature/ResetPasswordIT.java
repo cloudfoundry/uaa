@@ -96,7 +96,7 @@ public class ResetPasswordIT {
 
         String adminAccessToken = testClient.getOAuthAccessToken("admin", "adminsecret", "client_credentials", "clients.read clients.write clients.secret clients.admin");
         testClient.createScimClient(adminAccessToken, scimClientId);
-        UaaClientDetails authCodeClient = new UaaClientDetails(authCodeClientId, "oauth", "uaa.user", "authorization_code,refresh_token", null, "http://example.redirect.com");
+        UaaClientDetails authCodeClient = new UaaClientDetails(authCodeClientId, "oauth", "uaa.user", "authorization_code,refresh_token", null, "http://testzonedoesnotexist.localhost");
         authCodeClient.setClientSecret("scimsecret");
         authCodeClient.setAutoApproveScopes(Collections.singletonList("uaa.user"));
         IntegrationTestUtils.createClient(adminAccessToken, baseUrl, authCodeClient);
@@ -159,7 +159,7 @@ public class ResetPasswordIT {
 
     @Test
     public void testNotAutoLoginAfterResetPassword() {
-        webDriver.get(baseUrl + "/oauth/authorize?client_id=" + authCodeClientId + "&redirect_uri=http://example.redirect.com&grant_type=authorization_code&response_type=code");
+        webDriver.get(baseUrl + "/oauth/authorize?client_id=" + authCodeClientId + "&redirect_uri=http://testzonedoesnotexist.localhost&grant_type=authorization_code&response_type=code");
 //        webDriver.get();
         webDriver.clickAndWait(By.linkText("Reset password"));
         Assert.assertEquals("Reset Password", webDriver.findElement(By.tagName("h1")).getText());
@@ -195,7 +195,8 @@ public class ResetPasswordIT {
         webDriver.findElement(By.name("password")).sendKeys("new_password");
         webDriver.clickAndWait(By.xpath("//input[@value='Sign in']"));
 
-        assertThat(webDriver.getCurrentUrl(), containsString("//example.redirect.com/?code="));
+        org.assertj.core.api.Assertions.assertThat(webDriver.getCurrentUrl())
+                .matches("^http://testzonedoesnotexist\\.localhost.*\\?code=.+");
     }
 
     @Test
