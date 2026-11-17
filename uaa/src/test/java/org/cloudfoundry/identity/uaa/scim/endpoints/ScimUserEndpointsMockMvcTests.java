@@ -76,6 +76,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -767,6 +769,17 @@ class ScimUserEndpointsMockMvcTests {
         for (Map<String, Object> attMap : attList) {
             assertNull(attMap.get(nonexistentAttribute));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[", "..id", "id,[?(@ =~ /.*/)]"})
+    void getUsers_withAttributeThatIsNotAPlainName_isBadRequest(String attributes) throws Exception {
+        mockMvc.perform(get("/Users")
+                        .header("Authorization", "Bearer " + scimReadWriteToken)
+                        .param("attributes", attributes)
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error_description").value("Invalid attributes: [" + attributes + "]"));
     }
 
     @Test
