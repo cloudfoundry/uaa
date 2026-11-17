@@ -31,7 +31,9 @@ import java.util.Map;
 
 import static java.util.Collections.EMPTY_MAP;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(Parameterized.class)
 public class GeneralIdentityZoneConfigurationValidatorTests {
@@ -379,6 +381,52 @@ public class GeneralIdentityZoneConfigurationValidatorTests {
         assertEquals("secretkey", keys.get("id-1").getSigningKey());
         assertNull(keys.get("id-1").getSigningCert());
         assertEquals("HS512", keys.get("id-1").getSigningAlg());
+    }
+
+    @Test
+    public void validate_refreshTokenRotate_with_jwt_and_not_revocable() throws InvalidIdentityZoneConfigurationException {
+        setupRefreshTokenPolicy("jwt", true, false);
+
+        IdentityZoneConfiguration validatedConfig = validator.validate(zone, mode);
+
+        assertTrue(validatedConfig.getTokenPolicy().isJwtRevocable());
+    }
+
+    @Test
+    public void validate_refreshTokenRotate_with_jwt_and_revocable() throws InvalidIdentityZoneConfigurationException {
+        setupRefreshTokenPolicy("jwt", true, true);
+
+        IdentityZoneConfiguration validatedConfig = validator.validate(zone, mode);
+
+        assertTrue(validatedConfig.getTokenPolicy().isJwtRevocable());
+    }
+
+    @Test
+    public void validate_refreshTokenRotate_with_opaque_and_not_revocable_is_unchanged() throws InvalidIdentityZoneConfigurationException {
+        setupRefreshTokenPolicy("opaque", true, false);
+
+        IdentityZoneConfiguration validatedConfig = validator.validate(zone, mode);
+
+        assertFalse(validatedConfig.getTokenPolicy().isJwtRevocable());
+        assertTrue(validatedConfig.getTokenPolicy().isRefreshTokenRotate());
+    }
+
+    @Test
+    public void validate_jwt_not_revocable_without_refreshTokenRotate_is_unchanged() throws InvalidIdentityZoneConfigurationException {
+        setupRefreshTokenPolicy("jwt", false, false);
+
+        IdentityZoneConfiguration validatedConfig = validator.validate(zone, mode);
+
+        assertFalse(validatedConfig.getTokenPolicy().isJwtRevocable());
+        assertFalse(validatedConfig.getTokenPolicy().isRefreshTokenRotate());
+    }
+
+    private void setupRefreshTokenPolicy(String refreshTokenFormat, boolean refreshTokenRotate, boolean jwtRevocable) {
+        TokenPolicy tokenPolicy = new TokenPolicy();
+        tokenPolicy.setRefreshTokenFormat(refreshTokenFormat);
+        tokenPolicy.setRefreshTokenRotate(refreshTokenRotate);
+        tokenPolicy.setJwtRevocable(jwtRevocable);
+        zone.getConfig().setTokenPolicy(tokenPolicy);
     }
 
     private void setupTokenPolicyWithCertificate(String privateKey, String certificate, String alg) {

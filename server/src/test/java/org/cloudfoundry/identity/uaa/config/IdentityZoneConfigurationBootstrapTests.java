@@ -211,6 +211,37 @@ public class IdentityZoneConfigurationBootstrapTests {
     }
 
     @Test
+    void tokenPolicy_jwtRefreshTokenRotate_withoutRevocable_storedAsRevocable() throws Exception {
+        TokenPolicy tokenPolicy = new TokenPolicy();
+        tokenPolicy.setRefreshTokenFormat("jwt");
+        tokenPolicy.setRefreshTokenRotate(true);
+        tokenPolicy.setJwtRevocable(false);
+        bootstrap.setTokenPolicy(tokenPolicy);
+
+        bootstrap.afterPropertiesSet();
+
+        TokenPolicy storedPolicy = provisioning.retrieve(IdentityZone.getUaaZoneId()).getConfig().getTokenPolicy();
+        assertTrue(storedPolicy.isJwtRevocable());
+        assertTrue(storedPolicy.isRefreshTokenRotate());
+        assertEquals(JWT.getStringValue(), storedPolicy.getRefreshTokenFormat());
+    }
+
+    @Test
+    void tokenPolicy_jwtRefreshToken_withoutRotate_keepsRevocableSetting() throws Exception {
+        TokenPolicy tokenPolicy = new TokenPolicy();
+        tokenPolicy.setRefreshTokenFormat("jwt");
+        tokenPolicy.setRefreshTokenRotate(false);
+        tokenPolicy.setJwtRevocable(false);
+        bootstrap.setTokenPolicy(tokenPolicy);
+
+        bootstrap.afterPropertiesSet();
+
+        TokenPolicy storedPolicy = provisioning.retrieve(IdentityZone.getUaaZoneId()).getConfig().getTokenPolicy();
+        assertFalse(storedPolicy.isJwtRevocable());
+        assertFalse(storedPolicy.isRefreshTokenRotate());
+    }
+
+    @Test
     void disable_self_service_links() throws Exception {
         bootstrap.setSelfServiceLinksEnabled(false);
         bootstrap.afterPropertiesSet();
