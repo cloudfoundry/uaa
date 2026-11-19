@@ -3435,6 +3435,25 @@ public class TokenMvcMockTests extends AbstractTokenMockMvcTests {
     }
 
     @Test
+    void passwordGrantForUnknownUserReturnsSameErrorAsInvalidPassword() throws Exception {
+        String username = generator.generate() + "@test.org";
+        IdentityZoneHolder.clear();
+        String clientId = "testclient" + generator.generate();
+        String scopes = "cloud_controller.read";
+        setUpClients(clientId, scopes, scopes, "password,client_credentials", true, TEST_REDIRECT_URI,
+                Collections.singletonList(OriginKeys.UAA));
+        IdentityZoneHolder.clear();
+        mockMvc.perform(post("/oauth/token")
+                .param("username", username)
+                .param("password", "badsecret")
+                .with(httpBasic(clientId, SECRET))
+                .param(OAuth2Utils.GRANT_TYPE, "password")
+                .param(OAuth2Utils.CLIENT_ID, clientId))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().string("{\"error\":\"invalid_client\",\"error_description\":\"Bad credentials\"}"));
+    }
+
+    @Test
     void testGetPasswordGrantTokenExpiredPasswordForOtherZone() throws Exception {
         String username = generator.generate() + "@test.org";
         String subdomain = "testzone" + generator.generate();

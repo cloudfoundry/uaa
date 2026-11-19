@@ -49,6 +49,7 @@ import java.util.Map;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.instanceOf;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -60,6 +61,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -216,6 +218,72 @@ class AuthzAuthenticationManagerTests {
     }
 
     @Test
+    void missingUserWithNonEmptyPasswordPerformsBcryptComparison() {
+        PasswordEncoder spyEncoder = spy(new PasswordEncoderConfig().nonCachingPasswordEncoder());
+        AuthzAuthenticationManager manager = managerWithEncoder(spyEncoder);
+        when(db.retrieveUserByName(eq("aguess"), eq(OriginKeys.UAA))).thenThrow(new UsernameNotFoundException("mocked"));
+
+        assertThrows(BadCredentialsException.class, () -> manager.authenticate(createAuthRequest("aguess", "password")));
+
+        ArgumentCaptor<String> encodedPassword = ArgumentCaptor.forClass(String.class);
+        verify(spyEncoder, times(1)).matches(eq("password"), encodedPassword.capture());
+        assertThat(encodedPassword.getValue(), matchesPattern("\\{bcrypt}\\$2a\\$10\\$[./0-9A-Za-z]{53}"));
+        verify(publisher).publishEvent(isA(UserNotFoundEvent.class));
+    }
+
+    @Test
+    void missingUserWithEmptyPasswordDoesNotPerformComparison() {
+        PasswordEncoder spyEncoder = spy(new PasswordEncoderConfig().nonCachingPasswordEncoder());
+        AuthzAuthenticationManager manager = managerWithEncoder(spyEncoder);
+        when(db.retrieveUserByName("aguess", OriginKeys.UAA)).thenReturn(null);
+
+        assertThrows(BadCredentialsException.class, () -> manager.authenticate(createAuthRequest("aguess", "")));
+
+        verify(spyEncoder, times(0)).matches(any(), any());
+        verify(publisher).publishEvent(isA(UserNotFoundEvent.class));
+    }
+
+    @Test
+    void existingUserWithEmptyPasswordDoesNotPerformComparison() {
+        PasswordEncoder spyEncoder = spy(new PasswordEncoderConfig().nonCachingPasswordEncoder());
+        AuthzAuthenticationManager manager = managerWithEncoder(spyEncoder);
+        when(db.retrieveUserByName("auser", OriginKeys.UAA)).thenReturn(user);
+
+        assertThrows(BadCredentialsException.class, () -> manager.authenticate(createAuthRequest("auser", "")));
+
+        verify(spyEncoder, times(0)).matches(any(), any());
+        verify(publisher).publishEvent(isA(UserAuthenticationFailureEvent.class));
+    }
+
+    @Test
+    void existingUserWithWrongPasswordComparesOnlyStoredHash() {
+        PasswordEncoder spyEncoder = spy(new PasswordEncoderConfig().nonCachingPasswordEncoder());
+        AuthzAuthenticationManager manager = managerWithEncoder(spyEncoder);
+        when(db.retrieveUserByName("auser", OriginKeys.UAA)).thenReturn(user);
+
+        assertThrows(BadCredentialsException.class, () -> manager.authenticate(createAuthRequest("auser", "wrongpassword")));
+
+        verify(spyEncoder, times(1)).matches(any(), any());
+        verify(spyEncoder).matches("wrongpassword", user.getPassword());
+        verify(publisher).publishEvent(isA(UserAuthenticationFailureEvent.class));
+        verify(publisher, times(0)).publishEvent(isA(UserNotFoundEvent.class));
+    }
+
+    @Test
+    void existingUserWithCorrectPasswordComparesOnlyStoredHash() {
+        PasswordEncoder spyEncoder = spy(new PasswordEncoderConfig().nonCachingPasswordEncoder());
+        AuthzAuthenticationManager manager = managerWithEncoder(spyEncoder);
+        when(db.retrieveUserByName("auser", OriginKeys.UAA)).thenReturn(user);
+
+        Authentication result = manager.authenticate(createAuthRequest("auser", "password"));
+
+        assertEquals("auser", result.getName());
+        verify(spyEncoder, times(1)).matches(any(), any());
+        verify(spyEncoder).matches("password", user.getPassword());
+        verify(publisher).publishEvent(isA(IdentityProviderAuthenticationSuccessEvent.class));
+    }
+
+    @Test
     void successfulVerifyOriginAuthentication1() {
         mgr.setOrigin("test");
         user = user.modifySource("test", null);
@@ -312,6 +380,17 @@ class AuthzAuthenticationManagerTests {
 
         assertFalse(authentication.isAuthenticated());
         verify(publisher).publishEvent(isA(AuthenticationFailureLockedEvent.class));
+    }
+
+    private AuthzAuthenticationManager managerWithEncoder(PasswordEncoder passwordEncoder) {
+        AccountLoginPolicy allowingPolicy = mock(AccountLoginPolicy.class);
+        when(allowingPolicy.isAllowed(any(), any())).thenReturn(true);
+
+        AuthzAuthenticationManager manager = new AuthzAuthenticationManager(db, passwordEncoder, providerProvisioning, mockHttpSession);
+        manager.setApplicationEventPublisher(publisher);
+        manager.setOrigin(OriginKeys.UAA);
+        manager.setAccountLoginPolicy(allowingPolicy);
+        return manager;
     }
 
     private static AuthzAuthenticationRequest createAuthRequest(String username, String password) {
