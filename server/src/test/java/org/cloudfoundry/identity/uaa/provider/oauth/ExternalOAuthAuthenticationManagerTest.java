@@ -21,6 +21,7 @@ import org.cloudfoundry.identity.uaa.scim.ScimGroupExternalMember;
 import org.cloudfoundry.identity.uaa.scim.jdbc.JdbcScimGroupExternalMembershipManager;
 import org.cloudfoundry.identity.uaa.user.UaaUser;
 import org.cloudfoundry.identity.uaa.user.UaaUserDatabase;
+import org.cloudfoundry.identity.uaa.util.SessionUtils;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.util.UaaTokenUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
@@ -33,14 +34,18 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +59,7 @@ import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.AUD;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.EMAIL;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.EXPIRY_IN_SECONDS;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.ISS;
+import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.NONCE;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.ROLES;
 import static org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants.SUB;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.FAMILY_NAME_ATTRIBUTE_NAME;
@@ -625,5 +631,162 @@ class ExternalOAuthAuthenticationManagerTest {
         assertThat(codeToken.getIdToken()).isNull();
         assertThat(codeToken.getAccessToken()).isEqualTo("opaque-access-token");
 
+    }
+
+    @AfterEach
+    void resetRequestAttributes() {
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+    @Test
+    void getClaimsFromToken_whenNonceMatchesSession_returnsClaimsAndRemovesSessionNonce() {
+        provider.setOriginKey(origin);
+        MockHttpServletRequest request = requestWithSessionNonce(origin, "expected-nonce");
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(map(entry(NONCE, "expected-nonce"))), provider);
+
+        assertThat(claims).containsEntry(NONCE, "expected-nonce").containsEntry(SUB, "abc-def-asdf");
+        assertThat(request.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp(origin))).isNull();
+    }
+
+    @Test
+    void getClaimsFromToken_whenNonceDiffersFromSession_throws() {
+        provider.setOriginKey(origin);
+        requestWithSessionNonce(origin, "expected-nonce");
+        String idTokenJwt = signedOidcIdToken(map(entry(NONCE, "other-nonce")));
+
+        assertThatThrownBy(() -> authManager.getClaimsFromToken(idTokenJwt, provider))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("ID token nonce does not match session nonce");
+    }
+
+    @Test
+    void getClaimsFromToken_whenNonceMissingAndSessionHasNonce_throws() {
+        provider.setOriginKey(origin);
+        requestWithSessionNonce(origin, "expected-nonce");
+        String idTokenJwt = signedOidcIdToken(Collections.emptyMap());
+
+        assertThatThrownBy(() -> authManager.getClaimsFromToken(idTokenJwt, provider))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("ID token nonce does not match session nonce");
+    }
+
+    @Test
+    void getClaimsFromToken_whenNonceIsNotAString_throws() {
+        provider.setOriginKey(origin);
+        requestWithSessionNonce(origin, "12345");
+        String idTokenJwt = signedOidcIdToken(map(entry(NONCE, 12345)));
+
+        assertThatThrownBy(() -> authManager.getClaimsFromToken(idTokenJwt, provider))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("ID token nonce does not match session nonce");
+    }
+
+    @Test
+    void getClaimsFromToken_whenSessionHasNoNonce_returnsClaims() {
+        provider.setOriginKey(origin);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.getSession();
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(map(entry(NONCE, "any-nonce"))), provider);
+
+        assertThat(claims).containsEntry(SUB, "abc-def-asdf");
+    }
+
+    @Test
+    void getClaimsFromToken_whenRequestHasNoSession_returnsClaims() {
+        provider.setOriginKey(origin);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(Collections.emptyMap()), provider);
+
+        assertThat(claims).containsEntry(SUB, "abc-def-asdf");
+    }
+
+    @Test
+    void getClaimsFromToken_withoutRequestContext_returnsClaims() {
+        provider.setOriginKey(origin);
+        RequestContextHolder.resetRequestAttributes();
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(Collections.emptyMap()), provider);
+
+        assertThat(claims).containsEntry(SUB, "abc-def-asdf");
+    }
+
+    @Test
+    void getClaimsFromToken_whenSessionNonceBelongsToOtherOrigin_returnsClaims() {
+        provider.setOriginKey(origin);
+        MockHttpServletRequest request = requestWithSessionNonce("other-origin", "expected-nonce");
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(Collections.emptyMap()), provider);
+
+        assertThat(claims).containsEntry(SUB, "abc-def-asdf");
+        assertThat(request.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("other-origin"))).isEqualTo("expected-nonce");
+    }
+
+    @Test
+    void getClaimsFromToken_whenOAuthProviderAndSessionHasNonce_returnsClaims() {
+        RawExternalOAuthIdentityProviderDefinition oauthConfig = new RawExternalOAuthIdentityProviderDefinition();
+        oauthConfig.setIssuer(oidcConfig.getIssuer());
+        oauthConfig.setTokenKey(oidcProviderTokenSigningKey);
+        oauthConfig.setRelyingPartyId("uaa-relying-party");
+        IdentityProvider<RawExternalOAuthIdentityProviderDefinition> oauthProvider = new IdentityProvider<>();
+        oauthProvider.setType(OAUTH20);
+        oauthProvider.setOriginKey(origin);
+        oauthProvider.setConfig(oauthConfig);
+        MockHttpServletRequest request = requestWithSessionNonce(origin, "expected-nonce");
+
+        Map<String, Object> claims = authManager.getClaimsFromToken(signedOidcIdToken(Collections.emptyMap()), oauthProvider);
+
+        assertThat(claims).containsEntry(SUB, "abc-def-asdf");
+        assertThat(request.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp(origin))).isEqualTo("expected-nonce");
+    }
+
+    @Test
+    void getExternalAuthenticationDetails_whenIdTokenNonceDiffersFromSession_throws() {
+        provider.setOriginKey(origin);
+        requestWithSessionNonce(origin, "expected-nonce");
+        String idTokenJwt = signedOidcIdToken(map(entry(NONCE, "other-nonce")));
+
+        ExternalOAuthCodeToken oidcAuthentication = new ExternalOAuthCodeToken(null, origin, "http://google.com", idTokenJwt, "accesstoken", "signedrequest");
+        assertThatThrownBy(() -> authManager.getExternalAuthenticationDetails(oidcAuthentication))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("ID token nonce does not match session nonce");
+    }
+
+    @Test
+    void getExternalAuthenticationDetails_whenIdTokenNonceMatchesSession_succeeds() {
+        provider.setOriginKey(origin);
+        MockHttpServletRequest request = requestWithSessionNonce(origin, "expected-nonce");
+        String idTokenJwt = signedOidcIdToken(map(entry(NONCE, "expected-nonce")));
+
+        ExternalOAuthCodeToken oidcAuthentication = new ExternalOAuthCodeToken(null, origin, "http://google.com", idTokenJwt, "accesstoken", "signedrequest");
+        assertThat(authManager.getExternalAuthenticationDetails(oidcAuthentication)).isNotNull();
+        assertThat(request.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp(origin))).isNull();
+    }
+
+    private static MockHttpServletRequest requestWithSessionNonce(String originKey, String nonce) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        SessionUtils.setStateParam(request.getSession(), SessionUtils.nonceParameterAttributeKeyForIdp(originKey), nonce);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        return request;
+    }
+
+    private String signedOidcIdToken(Map<String, Object> extraClaims) {
+        Map<String, Object> header = map(
+                entry(HeaderParameterNames.ALGORITHM, JWSAlgorithm.RS256.getName()),
+                entry(HeaderParameterNames.KEY_ID, OIDC_PROVIDER_KEY)
+        );
+        JWSSigner signer = new KeyInfo(OIDC_PROVIDER_KEY, oidcProviderTokenSigningKey, DEFAULT_UAA_URL).getSigner();
+        Map<String, Object> claims = new HashMap<>(map(
+                entry(EMAIL, "someuser@google.com"),
+                entry(ISS, oidcConfig.getIssuer()),
+                entry(AUD, "uaa-relying-party"),
+                entry(EXPIRY_IN_SECONDS, ((int) (System.currentTimeMillis() / 1000L)) + 60),
+                entry(SUB, "abc-def-asdf")
+        ));
+        claims.putAll(extraClaims);
+        return UaaTokenUtils.constructToken(header, claims, signer);
     }
 }

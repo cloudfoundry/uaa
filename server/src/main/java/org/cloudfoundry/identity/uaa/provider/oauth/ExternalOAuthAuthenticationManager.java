@@ -77,6 +77,7 @@ import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import javax.servlet.http.HttpSession;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -668,8 +669,22 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             Jwt decodeIdToken = jwtToken.getJwt();
             logger.debug("Deserializing id_token claims");
 
-            return JsonUtils.readValue(decodeIdToken.getClaims(), new TypeReference<Map<String, Object>>() {});
+            Map<String, Object> claims = JsonUtils.readValue(decodeIdToken.getClaims(), new TypeReference<Map<String, Object>>() {});
 
+            if (config instanceof OIDCIdentityProviderDefinition) {
+                String nonceKey = SessionUtils.nonceParameterAttributeKeyForIdp(identityProvider.getOriginKey());
+                String expectedNonce = getSessionValue(nonceKey);
+                if (StringUtils.hasText(expectedNonce)) {
+                    Object tokenNonceObj = claims.get("nonce");
+                    String tokenNonce = tokenNonceObj instanceof String ? (String) tokenNonceObj : null;
+                    if (!expectedNonce.equals(tokenNonce)) {
+                        throw new InvalidTokenException("ID token nonce does not match session nonce");
+                    }
+                    clearSessionValue(nonceKey);
+                }
+            }
+
+            return claims;
         }
     }
 
@@ -831,6 +846,18 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
         } catch (Exception e) {
             logger.warn("Exception", e);
             return (String)"";
+        }
+    }
+
+    private void clearSessionValue(String value) {
+        try {
+            ServletRequestAttributes attr = (ServletRequestAttributes) RequestContextHolder.currentRequestAttributes();
+            HttpSession session = attr.getRequest().getSession(false);
+            if (session != null) {
+                session.removeAttribute(value);
+            }
+        } catch (Exception e) {
+            logger.warn("Failed to clear session value for {}", value, e);
         }
     }
 

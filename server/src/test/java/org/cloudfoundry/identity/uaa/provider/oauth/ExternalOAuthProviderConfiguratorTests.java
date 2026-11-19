@@ -9,6 +9,7 @@ import org.cloudfoundry.identity.uaa.provider.IdentityProviderProvisioning;
 import org.cloudfoundry.identity.uaa.provider.OIDCIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.RawExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator;
+import org.cloudfoundry.identity.uaa.util.SessionUtils;
 import org.cloudfoundry.identity.uaa.util.UaaRandomStringUtil;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneProvisioning;
@@ -442,6 +443,10 @@ class ExternalOAuthProviderConfiguratorTests {
         Map<String, String> queryParams =
                 UriComponentsBuilder.fromUriString(authzUri).build().getQueryParams().toSingleValueMap();
         assertThat(queryParams, hasKey("nonce"));
+
+        String nonce = queryParams.get("nonce");
+        String sessionNonce = (String) mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("alias"));
+        assertThat(sessionNonce, is(nonce));
     }
 
     @Test
@@ -554,6 +559,10 @@ class ExternalOAuthProviderConfiguratorTests {
         assertThat(queryParams, hasEntry("scope", "openid+password.write"));
         assertThat(queryParams, hasEntry("state", "01234567890123456789012345678901234567890123456789"));
         assertThat(queryParams, hasKey("nonce"));
+
+        String nonce = queryParams.get("nonce");
+        String sessionNonce = (String) mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("alias"));
+        assertThat(sessionNonce, is(nonce));
     }
 
     @Test
@@ -632,5 +641,49 @@ class ExternalOAuthProviderConfiguratorTests {
                 .as("Nonce parameter should be at least 22 characters")
                 .isNotNull()
                 .hasSizeGreaterThanOrEqualTo(22);
+
+        String nonce = queryParams.get("nonce");
+        String sessionNonce = (String) mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("alias"));
+        Assertions.assertThat(sessionNonce).isEqualTo(nonce);
+    }
+
+    @Test
+    void getIdpAuthenticationUrl_storesNonceInSessionPerOrigin() {
+        when(mockUaaRandomStringUtil.getSecureRandom(anyInt())).thenReturn("01234567890123456789012345678901234567890123456789");
+
+        String firstUri = configurator.getIdpAuthenticationUrl(oidc, "first-alias", mockHttpServletRequest);
+        String secondUri = configurator.getIdpAuthenticationUrl(oidc, "second-alias", mockHttpServletRequest);
+
+        String firstNonce = UriComponentsBuilder.fromUriString(firstUri).build().getQueryParams().getFirst("nonce");
+        String secondNonce = UriComponentsBuilder.fromUriString(secondUri).build().getQueryParams().getFirst("nonce");
+        Assertions.assertThat(firstNonce).isNotEqualTo(secondNonce);
+        Assertions.assertThat(mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("first-alias")))
+                .isEqualTo(firstNonce);
+        Assertions.assertThat(mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("second-alias")))
+                .isEqualTo(secondNonce);
+    }
+
+    @Test
+    void getIdpAuthenticationUrl_replacesSessionNonceOnNewRequest() {
+        when(mockUaaRandomStringUtil.getSecureRandom(anyInt())).thenReturn("01234567890123456789012345678901234567890123456789");
+
+        configurator.getIdpAuthenticationUrl(oidc, "alias", mockHttpServletRequest);
+        String secondUri = configurator.getIdpAuthenticationUrl(oidc, "alias", mockHttpServletRequest);
+
+        String secondNonce = UriComponentsBuilder.fromUriString(secondUri).build().getQueryParams().getFirst("nonce");
+        Assertions.assertThat(mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("alias")))
+                .isEqualTo(secondNonce);
+    }
+
+    @Test
+    void getIdpAuthenticationUrl_doesNotStoreNonceOnOAuth() {
+        when(mockUaaRandomStringUtil.getSecureRandom(anyInt())).thenReturn("01234567890123456789012345678901234567890123456789");
+
+        configurator.getIdpAuthenticationUrl(oauth, "alias", mockHttpServletRequest);
+
+        Assertions.assertThat(mockHttpServletRequest.getSession().getAttribute(SessionUtils.nonceParameterAttributeKeyForIdp("alias")))
+                .isNull();
+        Assertions.assertThat(mockHttpServletRequest.getSession().getAttribute(SessionUtils.stateParameterAttributeKeyForIdp("alias")))
+                .isEqualTo("01234567890123456789012345678901234567890123456789");
     }
 }
