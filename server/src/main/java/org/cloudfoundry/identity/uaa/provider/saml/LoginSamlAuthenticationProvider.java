@@ -70,6 +70,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static java.util.Optional.of;
+import static java.util.Optional.ofNullable;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.NotANumber;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.EMAIL_ATTRIBUTE_NAME;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.EMAIL_VERIFIED_ATTRIBUTE_NAME;
@@ -193,6 +194,13 @@ public class LoginSamlAuthenticationProvider extends SAMLAuthenticationProvider 
     public void configureRelayRedirect(String relayState) {
         //configure relay state
         if (UaaUrlUtils.isUrl(relayState)) {
+            List<String> relayStateWhitelist = ofNullable(
+                    identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().getWhitelist()
+            ).orElse(Collections.emptyList());
+            if (!relayState.equals(UaaUrlUtils.findMatchingRedirectUri(relayStateWhitelist, relayState, ""))) {
+                logger.debug("RelayState URL does not match the zone logout whitelist; using the default redirect");
+                return;
+            }
             RequestContextHolder.currentRequestAttributes()
                     .setAttribute(
                             UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE,

@@ -1,5 +1,6 @@
 package org.cloudfoundry.identity.uaa.provider.saml;
 
+import org.assertj.core.api.Assertions;
 import org.cloudfoundry.identity.uaa.annotations.WithDatabaseContext;
 import org.cloudfoundry.identity.uaa.authentication.UaaAuthentication;
 import org.cloudfoundry.identity.uaa.authentication.UaaPrincipal;
@@ -294,6 +295,7 @@ class LoginSamlAuthenticationProviderTests {
     @Test
     void test_relay_state_when_url() {
         String redirectUrl = "https://www.cloudfoundry.org";
+        identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().setWhitelist(Collections.singletonList(redirectUrl));
         SAMLAuthenticationToken samlAuthenticationToken = mockSamlAuthentication();
         when(samlAuthenticationToken.getCredentials().getRelayState()).thenReturn(redirectUrl);
         Authentication authentication = authprovider.authenticate(samlAuthenticationToken);
@@ -304,6 +306,29 @@ class LoginSamlAuthenticationProviderTests {
         SAMLMessageContext context = samlAuthenticationToken.getCredentials();
         verify(context, times(1)).getRelayState();
         assertEquals(redirectUrl, RequestContextHolder.currentRequestAttributes().getAttribute(UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST));
+    }
+
+    @Test
+    void relayStateUrlIsNotSavedOnAuthenticationWithoutZoneWhitelist() {
+        SAMLAuthenticationToken samlAuthenticationToken = mockSamlAuthentication();
+        when(samlAuthenticationToken.getCredentials().getRelayState()).thenReturn("https://www.cloudfoundry.org");
+
+        Authentication authentication = authprovider.authenticate(samlAuthenticationToken);
+
+        Assertions.assertThat(authentication).isInstanceOf(UaaAuthentication.class);
+        Assertions.assertThat(RequestContextHolder.currentRequestAttributes().getAttribute(UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST)).isNull();
+    }
+
+    @Test
+    void relayStateUrlNotInZoneWhitelistIsNotSavedOnAuthentication() {
+        identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().setWhitelist(Collections.singletonList("https://www.cloudfoundry.org"));
+        SAMLAuthenticationToken samlAuthenticationToken = mockSamlAuthentication();
+        when(samlAuthenticationToken.getCredentials().getRelayState()).thenReturn("https://other.example.com/landing");
+
+        Authentication authentication = authprovider.authenticate(samlAuthenticationToken);
+
+        Assertions.assertThat(authentication).isInstanceOf(UaaAuthentication.class);
+        Assertions.assertThat(RequestContextHolder.currentRequestAttributes().getAttribute(UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST)).isNull();
     }
 
     @Test

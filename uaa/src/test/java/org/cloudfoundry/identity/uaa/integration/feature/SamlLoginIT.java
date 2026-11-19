@@ -692,7 +692,7 @@ public class SamlLoginIT {
         webDriver.findElement(By.xpath(SIMPLESAMLPHP_LOGIN_PROMPT_XPATH_EXPR));
         sendCredentials(testAccounts.getUserName(), "koala");
 
-        Page.validateUrlStartsWithWait(webDriver, "https://www.google.com");
+        Page.validateUrlStartsWithWait(webDriver, zoneUrl);
         webDriver.get(baseUrl + "/logout.do");
         webDriver.get(zoneUrl + "/logout.do");
     }
