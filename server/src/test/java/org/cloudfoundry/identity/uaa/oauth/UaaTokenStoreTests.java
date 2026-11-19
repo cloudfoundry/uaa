@@ -38,6 +38,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -46,8 +47,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -213,6 +222,113 @@ class UaaTokenStoreTests {
     }
 
     @Test
+    void consumeAuthorizationCodeConcurrently() throws Exception {
+        String code = store.createAuthorizationCode(clientAuthentication);
+        assertThat(countCodes(code)).isOne();
+
+        int numThreads = 5;
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicInteger successCount = new AtomicInteger(0);
+        AtomicInteger exceptionCount = new AtomicInteger(0);
+        ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+        try {
+            List<Future<Void>> futures = new ArrayList<>();
+            for (int i = 0; i < numThreads; i++) {
+                futures.add(executor.submit(() -> {
+                    assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+                    try {
+                        store.consumeAuthorizationCode(code);
+                        successCount.incrementAndGet();
+                    } catch (InvalidGrantException e) {
+                        exceptionCount.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+
+            latch.countDown();
+            for (Future<Void> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(successCount.get()).isOne();
+        assertThat(exceptionCount.get()).isEqualTo(numThreads - 1);
+        assertThat(countCodes(code)).isZero();
+    }
+
+    @Test
+    void consumeAuthorizationCodeRemovedBetweenReadAndDelete() {
+        String code = store.createAuthorizationCode(clientAuthentication);
+        assertThat(countCodes(code)).isOne();
+        UaaTokenStore storeWithCompetingConsumer = new UaaTokenStore(removeCodeBeforeDelete(code), timeService);
+
+        assertThatThrownBy(() -> storeWithCompetingConsumer.consumeAuthorizationCode(code))
+                .isInstanceOf(InvalidGrantException.class)
+                .hasMessage("Invalid authorization code: " + code);
+        assertThat(countCodes(code)).isZero();
+    }
+
+    @Test
+    void consumeDifferentAuthorizationCodesConcurrently() throws Exception {
+        int numThreads = 5;
+        List<String> codes = new ArrayList<>();
+        for (int i = 0; i < numThreads; i++) {
+            codes.add(store.createAuthorizationCode(uaaAuthentication));
+        }
+
+        CountDownLatch latch = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(numThreads);
+        try {
+            List<Future<OAuth2Authentication>> futures = new ArrayList<>();
+            for (String code : codes) {
+                futures.add(executor.submit(() -> {
+                    assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+                    return store.consumeAuthorizationCode(code);
+                }));
+            }
+
+            latch.countDown();
+            for (Future<OAuth2Authentication> future : futures) {
+                OAuth2Authentication authentication = future.get(30, TimeUnit.SECONDS);
+                assertThat(authentication).isNotNull();
+                assertThat(((UaaPrincipal) authentication.getUserAuthentication().getPrincipal()).getId()).isEqualTo(principal.getId());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        for (String code : codes) {
+            assertThat(countCodes(code)).isZero();
+        }
+    }
+
+    @Test
+    void consumedAuthorizationCodeIsRejectedOnSecondUse() {
+        String code = store.createAuthorizationCode(uaaAuthentication);
+
+        assertThat(store.consumeAuthorizationCode(code)).isNotNull();
+        assertThatThrownBy(() -> store.consumeAuthorizationCode(code))
+                .isInstanceOf(InvalidGrantException.class)
+                .hasMessage("Invalid authorization code: " + code);
+        assertThat(countCodes(code)).isZero();
+    }
+
+    @Test
+    void expiredLegacyAuthorizationCodeIsRemovedAndRejectedAsExpired() {
+        String code = legacyCodeServices.createAuthorizationCode(clientAuthentication);
+        assertThat(countCodes(code)).isOne();
+        doReturn(Instant.now().plus(Duration.ofMinutes(10))).when(timeService).getCurrentInstant();
+
+        assertThatThrownBy(() -> store.consumeAuthorizationCode(code))
+                .isInstanceOf(InvalidGrantException.class)
+                .hasMessage("Authorization code expired: " + code);
+        assertThat(countCodes(code)).isZero();
+    }
+
+    @Test
     void cleanUpExpiredTokensBasedOnExpiresField() {
         int count = 10;
         String lastCode = null;
@@ -363,6 +479,34 @@ class UaaTokenStoreTests {
         performExpirationClean(store);
         // Expect a 2nd DB call
         verify(mockedDataSource, atMost(2)).getConnection();
+    }
+
+    private Integer countCodes(String code) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?", Integer.class, code);
+    }
+
+    /**
+     * Returns a data source whose connections remove the code, as a competing
+     * consumer would, just before the store prepares its own delete statement.
+     */
+    private DataSource removeCodeBeforeDelete(String code) {
+        return (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class[]{DataSource.class},
+                (dataSourceProxy, dataSourceMethod, dataSourceArgs) -> {
+                    Object result = dataSourceMethod.invoke(dataSource, dataSourceArgs);
+                    if (!(result instanceof Connection connection)) {
+                        return result;
+                    }
+                    return Proxy.newProxyInstance(getClass().getClassLoader(),
+                            new Class[]{Connection.class},
+                            (connectionProxy, connectionMethod, connectionArgs) -> {
+                                if ("prepareStatement".equals(connectionMethod.getName())
+                                        && "delete from oauth_code where code = ?".equals(connectionArgs[0])) {
+                                    jdbcTemplate.update("delete from oauth_code where code = ?", code);
+                                }
+                                return connectionMethod.invoke(connection, connectionArgs);
+                            });
+                });
     }
 
     private static void performExpirationClean(UaaTokenStore store) {
