@@ -38,6 +38,7 @@ public class ScimUserJsonDeserializer extends JsonDeserializer<ScimUser> {
             throw MismatchedInputException.from(jp, ScimUser.class, "Expected a JSON object for a SCIM user");
         }
         ScimUser user = new ScimUser();
+        user.markActiveAndVerifiedUnspecified();
         JsonToken token;
         while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
             if (token == null) {

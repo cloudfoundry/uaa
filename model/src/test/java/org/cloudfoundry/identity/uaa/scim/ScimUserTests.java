@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.junit.Assert.*;
 
@@ -842,5 +843,113 @@ public class ScimUserTests {
         patch.setVerified(true);
         user.patch(patch);
         assertTrue(user.isVerified());
+    }
+
+    @Test
+    public void patchFromJsonWithoutActiveOrVerifiedKeepsStoredValues() {
+        user.setActive(false);
+        user.setVerified(false);
+        patch = JsonUtils.readValue("{\"name\":{\"givenName\":\"Alice\"}}", ScimUser.class);
+
+        user.patch(patch);
+
+        assertThat(user.isActive()).isFalse();
+        assertThat(user.isVerified()).isFalse();
+        assertThat(user.getName().getGivenName()).isEqualTo("Alice");
+    }
+
+    @Test
+    public void patchFromJsonAppliesActiveTrueAndVerifiedFalse() {
+        assertPatchFromJsonAppliesActiveAndVerified(true, false);
+    }
+
+    @Test
+    public void patchFromJsonAppliesActiveFalseAndVerifiedTrue() {
+        assertPatchFromJsonAppliesActiveAndVerified(false, true);
+    }
+
+    @Test
+    public void patchFromJsonAppliesActiveTrueAndVerifiedTrue() {
+        assertPatchFromJsonAppliesActiveAndVerified(true, true);
+    }
+
+    @Test
+    public void patchFromJsonAppliesActiveFalseAndVerifiedFalse() {
+        assertPatchFromJsonAppliesActiveAndVerified(false, false);
+    }
+
+    @Test
+    public void patchFromJsonWithOnlyActiveKeepsStoredVerified() {
+        user.setVerified(false);
+        user.setActive(false);
+        patch = JsonUtils.readValue("{\"active\":true}", ScimUser.class);
+
+        user.patch(patch);
+
+        assertThat(user.isActive()).isTrue();
+        assertThat(user.isVerified()).isFalse();
+    }
+
+    @Test
+    public void patchFromJsonWithOnlyVerifiedKeepsStoredActive() {
+        user.setActive(false);
+        user.setVerified(false);
+        patch = JsonUtils.readValue("{\"verified\":true}", ScimUser.class);
+
+        user.patch(patch);
+
+        assertThat(user.isVerified()).isTrue();
+        assertThat(user.isActive()).isFalse();
+    }
+
+    @Test
+    public void patchAppliesActiveAndVerifiedSetAfterDeserialization() {
+        patch = JsonUtils.readValue("{\"name\":{\"givenName\":\"Alice\"}}", ScimUser.class);
+        patch.setActive(false);
+        patch.setVerified(false);
+
+        user.patch(patch);
+
+        assertThat(user.isActive()).isFalse();
+        assertThat(user.isVerified()).isFalse();
+    }
+
+    @Test
+    public void patchWithUserBuiltInCodeStillAppliesDefaultActiveAndVerified() {
+        user.setActive(false);
+        user.setVerified(false);
+
+        user.patch(new ScimUser());
+
+        assertThat(user.isActive()).isTrue();
+        assertThat(user.isVerified()).isTrue();
+    }
+
+    @Test
+    public void deserializedUserWithoutActiveOrVerifiedDefaultsToTrue() {
+        ScimUser deserialized = JsonUtils.readValue("{\"userName\":\"uname\"}", ScimUser.class);
+
+        assertThat(deserialized.isActive()).isTrue();
+        assertThat(deserialized.isVerified()).isTrue();
+    }
+
+    @Test
+    public void serializedUserStillIncludesActiveAndVerified() {
+        ScimUser deserialized = JsonUtils.readValue("{\"userName\":\"uname\"}", ScimUser.class);
+
+        assertThat(JsonUtils.writeValueAsString(deserialized))
+                .contains("\"active\":true", "\"verified\":true")
+                .doesNotContain("\"active\":null", "\"verified\":null");
+    }
+
+    private void assertPatchFromJsonAppliesActiveAndVerified(boolean active, boolean verified) {
+        user.setActive(!active);
+        user.setVerified(!verified);
+        patch = JsonUtils.readValue("{\"active\":%s,\"verified\":%s}".formatted(active, verified), ScimUser.class);
+
+        user.patch(patch);
+
+        assertThat(user.isActive()).isEqualTo(active);
+        assertThat(user.isVerified()).isEqualTo(verified);
     }
 }
