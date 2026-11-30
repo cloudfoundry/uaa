@@ -45,7 +45,7 @@ public class QueryFilterTests {
     @Test
     public void reportUnsuccessfulQuery() {
         long start = System.currentTimeMillis();
-        filter.reportFailedQuery("query", null, "name", start, null);
+        filter.reportFailedQuery("query", null, "name", start, 1, null);
         assertNotNull(metric.getQueries());
         assertEquals(1, metric.getQueries().size());
         assertEquals("query", metric.getQueries().get(0).getQuery());
