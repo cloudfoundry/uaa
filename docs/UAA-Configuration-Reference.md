@@ -211,6 +211,8 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#loginaliasentitiesenabled) `login.aliasEntitiesEnabled` | `false`| Enable alias entities|
 | [↪](#loginoauthproviders) `login.oauth.providers` | —| External OAuth/OIDC providers|
 | [↪](#loginoauthexternalgroupsfrommappedauthorities) `login.oauth.externalGroupsFromMappedAuthorities` | `false`| Use mapped UAA authorities for external OAuth external groups|
+| [↪](#jwtclient) `jwt.client.*` | —| Key material that `jwtClientAuthentication` of a provider can reference|
+| [↪](#globaljwk) `global.jwk.*` | —| Named key material that `jwtClientAuthentication` of a provider can reference|
 
 ### SAML Service Provider
 
@@ -2197,6 +2199,9 @@ External OAuth 2.0 and OIDC provider definitions. Each provider entry includes:
 - `scopes` — List of scopes to request
 - `linkText` — Text for the login link
 - `relyingPartyId` / `relyingPartySecret` — Client credentials
+- `jwtClientAuthentication` — `true`, or a map with `kid`, `key`, `cert`, `alg`, `sub`, `iss` and `aud`, to authenticate
+  to the provider with a signed client assertion (`private_key_jwt`) instead of `relyingPartySecret`. `kid`, `key`,
+  `cert` and `alg` can reference key material in [`jwt.client.*`](#jwtclient) or [`global.jwk.*`](#globaljwk)
 - `attributeMappings` — Attribute mapping configuration
 - `skipSslValidation` — Skip TLS validation when calling the provider. This disables both
   certificate chain validation and hostname verification, offering no protection against
@@ -2223,6 +2228,91 @@ When `false` (default), external OAuth login populates `UaaAuthentication` exter
 authorities **before** UAA group mapping (`externalAuthorities`). When `true`, external group names are taken from
 **mapped** UAA authorities (`authorities` after `mapExternalGroups`), for deployments that want downstream
 external-group membership logic to follow mapped group or scope names instead of raw IdP values.
+
+[Back to table](#login--branding)
+
+---
+
+### `jwt.client.*`
+
+**Default:** — (not set)
+**Source:** read only through a reference in `jwtClientAuthentication`, in
+[`JwtClientAuthentication`](../server/src/main/java/org/cloudfoundry/identity/uaa/oauth/jwt/JwtClientAuthentication.java)
+**Type:** `String` properties
+
+Key material for the signed client assertion (`private_key_jwt`) that UAA sends to an external OIDC provider. Keeping it
+here keeps it out of the UAA database and lets several providers share it. The `jwtClientAuthentication` of a provider
+in [`login.oauth.providers`](#loginoauthproviders), or of one created through the API, references a property with
+`${name}`, for example `key: ${jwt.client.key}`.
+
+- Only `kid`, `key`, `cert` and `alg` can reference a property; `sub`, `iss` and `aud` cannot.
+- The last part of the property name must be the name of the option: `jwt.client.key` for `key`, `jwt.client.cert` for
+  `cert`. Names can be nested, for example `jwt.client.team-a.key`.
+- A property referenced by `key` must hold a PEM private key.
+- [`global.jwk.*`](#globaljwk) follows the same rules.
+
+A provider created or updated through the API with another reference is rejected. For a provider in
+`login.oauth.providers`, UAA logs a warning for each such reference at startup. At login, such a reference in `kid`,
+`key`, `cert` or `alg` makes the login fail, and `sub`, `iss` and `aud` use their defaults. See also
+[OpenID Connect: Communication to the IdP via Private Key JWT](UAA-Alias-Entities.md#openid-connect-communication-to-the-idp-via-private-key-jwt).
+
+**Example:**
+
+```yaml
+jwt:
+  client:
+    key: |
+      -----BEGIN RSA PRIVATE KEY-----
+      ...
+      -----END RSA PRIVATE KEY-----
+    cert: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+login:
+  oauth:
+    providers:
+      my-oidc:
+        type: oidc1.0
+        discoveryUrl: https://idp.example.com/.well-known/openid-configuration
+        relyingPartyId: uaa
+        jwtClientAuthentication:
+          kid: client-key-1
+          key: ${jwt.client.key}
+          cert: ${jwt.client.cert}
+```
+
+[Back to table](#login--branding)
+
+---
+
+### `global.jwk.*`
+
+**Default:** — (not set)
+**Source:** read only through a reference in `jwtClientAuthentication`, in
+[`JwtClientAuthentication`](../server/src/main/java/org/cloudfoundry/identity/uaa/oauth/jwt/JwtClientAuthentication.java).
+In BOSH deployments it is rendered from the `uaa.global.jwk` property of uaa-release.
+**Type:** map of named entries; each entry holds `key` and `cert`, and can hold `kid` and `alg`
+
+Named key material for the signed client assertion, with the same rules as [`jwt.client.*`](#jwtclient). A provider
+references an entry by its name, for example `key: ${global.jwk.oidc-trust.key}` and
+`cert: ${global.jwk.oidc-trust.cert}`.
+
+**Example:**
+
+```yaml
+global:
+  jwk:
+    oidc-trust:
+      key: |
+        -----BEGIN RSA PRIVATE KEY-----
+        ...
+        -----END RSA PRIVATE KEY-----
+      cert: |
+        -----BEGIN CERTIFICATE-----
+        ...
+        -----END CERTIFICATE-----
+```
 
 [Back to table](#login--branding)
 
