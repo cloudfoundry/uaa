@@ -57,6 +57,22 @@ function main() {
                 --stacktrace \
                 --console=plain"
 
+    if [[ "${GITHUB_ACTIONS:-}" == 'true' && "${RUN_TESTS:-true}" == 'true' && "${boot}" != 'boot' ]]; then
+      local tomcat_version tomcat_archive
+      tomcat_version="$(sed -n 's/^versions\.tomcatCargoVersion *= *"\([^"]*\)".*/\1/p' dependencies.gradle)"
+      if [[ -z "${tomcat_version}" ]]; then
+        echo "Tomcat version pin not found in dependencies.gradle" >&2
+        return 1
+      fi
+
+      tomcat_archive="${RUNNER_TEMP}/tomcat-${tomcat_version}.tar.gz"
+      curl --fail --silent --show-error --retry 3 \
+        --user "${ARTIFACTORY_USER}:${ARTIFACTORY_PASSWORD}" \
+        --output "${tomcat_archive}" \
+        "https://usw1.packages.broadcom.com/artifactory/uaa-maven-virtual/org/apache/tomcat/tomcat/${tomcat_version}/tomcat-${tomcat_version}.tar.gz"
+      export UAA_TOMCAT_INSTALL_URL="file://${tomcat_archive}"
+    fi
+
     set -x
     # The default max heap size for Gradle is 512MB, increase to avoid DaemonDisappearedException
     export GRADLE_OPTS="-Xmx2048m"
