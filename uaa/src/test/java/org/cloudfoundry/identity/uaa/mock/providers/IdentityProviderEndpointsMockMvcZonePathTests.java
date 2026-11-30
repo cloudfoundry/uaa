@@ -1034,6 +1034,36 @@ class IdentityProviderEndpointsMockMvcZonePathTests {
 
             assertThat(storedPrivateKey(created)).isEqualTo(newKey);
         }
+
+        // In a zone, a reference in key, cert or alg to a property that does not end with the option name or does not start
+        // with jwt.client. or global.jwk., and any reference for sub, iss or aud, is rejected on create and on update.
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {
+                "SUBDOMAIN|key|${some.other.property}", "SUBDOMAIN|cert|${some.other.property}", "SUBDOMAIN|alg|${some.other.property}",
+                "SUBDOMAIN|sub|${jwt.client.sub}", "SUBDOMAIN|iss|${jwt.client.iss}", "SUBDOMAIN|aud|${jwt.client.aud}",
+                "ZONE_PATH|key|${some.other.property}", "ZONE_PATH|cert|${some.other.property}", "ZONE_PATH|alg|${some.other.property}",
+                "ZONE_PATH|sub|${jwt.client.sub}", "ZONE_PATH|iss|${jwt.client.iss}", "ZONE_PATH|aud|${jwt.client.aud}",
+                "SUBDOMAIN|key|${some.other.key}", "ZONE_PATH|key|${some.other.key}",
+                "SUBDOMAIN|key|${jwt.client.cert}", "ZONE_PATH|key|${jwt.client.cert}"})
+        void a_not_allowed_jwt_client_authentication_reference_is_rejected_on_create_and_update(ZoneResolutionMode mode, String entry, String value) throws Exception {
+            setUpZone(mode);
+            Map<String, String> notAllowed = inlineKey(PRIVATE_KEY_MARKER);
+            notAllowed.put(entry, value);
+            IdentityProvider<OIDCIdentityProviderDefinition> created = createWithInlineKey(mode);
+
+            send(mode, HttpMethod.PUT, "/identity-providers/" + created.getId(), updateOf(created, notAllowed), status().isUnprocessableEntity());
+            send(mode, HttpMethod.POST, "/identity-providers", oidcProvider(notAllowed, false), status().isUnprocessableEntity());
+        }
+
+        // The documented key references and a literal key are still accepted in a zone.
+        @ParameterizedTest
+        @EnumSource(ZoneResolutionMode.class)
+        void an_allowed_jwt_client_authentication_key_is_accepted(ZoneResolutionMode mode) throws Exception {
+            setUpZone(mode);
+            for (String key : List.of("${jwt.client.key}", "${global.jwk.oidc-trust.key}", "${jwt.client.key:fallback}", PRIVATE_KEY_MARKER)) {
+                send(mode, HttpMethod.POST, "/identity-providers", oidcProvider(inlineKey(key), false), status().isCreated());
+            }
+        }
     }
 
     private String getZoneUaaAdminToken(ZoneResolutionMode mode, IdentityZoneCreationResult creationResult) throws Exception {
