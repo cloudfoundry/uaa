@@ -19,12 +19,15 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.InvalidDataAccessResourceUsageException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.support.JdbcUtils;
+import org.springframework.jdbc.support.MetaDataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -35,6 +38,7 @@ import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
 
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -107,8 +111,22 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private static final String SELECT_ADDITIONAL_INFORMATION_STATEMENT =
             "select additional_information from oauth_client_details where client_id = ? and identity_zone_id = ?";
 
-    private static final String UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT =
-            BASE_UPDATE_STATEMENT + "additional_information = ? where client_id = ? and identity_zone_id = ? and additional_information = ?";
+    // Writes the additional information only if it is still the value that was read. There are two complete statements;
+    // the database decides which one is used (see updateUnchangedAdditionalInformationStatementFor). No statement is put
+    // together at run time, and both take the same values as bound parameters, in the same order.
+    static final String UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT = """
+            update oauth_client_details set additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and additional_information = ?""";
+
+    // MySQL and MariaDB compare two strings by the collation of the column, and the default one ignores case and accents
+    // (older ones also trailing spaces). This one compares the two values as their UTF-8 bytes, whatever the character
+    // set of the column and of the connection.
+    static final String UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT = """
+            update oauth_client_details set additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and cast(convert(additional_information using utf8mb4) as binary)
+            = cast(convert(? using utf8mb4) as binary)""";
 
     static final String DEFAULT_DELETE_STATEMENT =
             "delete from oauth_client_details where client_id = ? and identity_zone_id = ?";
@@ -126,6 +144,9 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private final JdbcTemplate jdbcTemplate;
 
     private JdbcListFactory listFactory;
+
+    // Chosen on first use by the database, see updateUnchangedAdditionalInformationStatement().
+    private volatile String cachedUpdateUnchangedAdditionalInformationStatement;
 
     public MultitenantJdbcClientDetailsService(
             final NamedParameterJdbcTemplate jdbcTemplate,
@@ -366,12 +387,40 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
         List<String> rows = jdbcTemplate.queryForList(SELECT_ADDITIONAL_INFORMATION_STATEMENT, String.class, clientId, zoneId);
         String storedAdditionalInformation = rows.isEmpty() ? null : rows.getFirst();
         String additionalInformation = withoutOlderJwtCredential(storedAdditionalInformation, keyConfig);
+        // Resolved before anything is written, so that a failure to look it up leaves the client as it is.
+        String updateUnchanged = additionalInformation != null ? updateUnchangedAdditionalInformationStatement() : null;
         updateClientJwtConfig(clientId, result != null ? JsonUtils.writeValueAsString(result) : null, zoneId);
         if (additionalInformation != null) {
-            // Written only if it is still the value that was read, so that a general update of the client in the
-            // meantime is not replaced. The response lists what is in effect then, and the delete can be sent again.
-            jdbcTemplate.update(UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT, additionalInformation, clientId, zoneId, storedAdditionalInformation);
+            // Written only if it is still the value that was read, so that a change of the client in the meantime is
+            // not replaced. The response lists what is in effect then, and the delete can be sent again.
+            jdbcTemplate.update(updateUnchanged, additionalInformation, clientId, zoneId, storedAdditionalInformation);
         }
+    }
+
+    private String updateUnchangedAdditionalInformationStatement() {
+        String statement = cachedUpdateUnchangedAdditionalInformationStatement;
+        if (statement == null) {
+            try {
+                statement = updateUnchangedAdditionalInformationStatementFor(
+                        JdbcUtils.extractDatabaseMetaData(jdbcTemplate.getDataSource(), DatabaseMetaData::getDatabaseProductName));
+            } catch (MetaDataAccessException e) {
+                throw new DataAccessResourceFailureException("Could not determine the database product", e);
+            }
+            cachedUpdateUnchangedAdditionalInformationStatement = statement;
+        }
+        return statement;
+    }
+
+    /**
+     * Chooses one of the two complete statements; it never builds one. MySQL and MariaDB (the driver reports either
+     * name) compare strings by the collation of the column, so they get the byte-exact statement. PostgreSQL and HSQLDB
+     * compare strings exactly with =; they, and any other database, get the standard statement.
+     */
+    static String updateUnchangedAdditionalInformationStatementFor(String databaseProductName) {
+        if ("MySQL".equalsIgnoreCase(databaseProductName) || "MariaDB".equalsIgnoreCase(databaseProductName)) {
+            return UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT;
+        }
+        return UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT;
     }
 
     /**

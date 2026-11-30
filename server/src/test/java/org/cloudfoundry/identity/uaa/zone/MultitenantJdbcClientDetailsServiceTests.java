@@ -23,6 +23,7 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,8 +51,12 @@ import static org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration.JWT_CR
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientConstants.REQUIRED_USER_GROUPS;
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientDetailsModification.SECRET;
 import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.DEFAULT_DELETE_STATEMENT;
+import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT;
+import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
@@ -655,6 +660,45 @@ class MultitenantJdbcClientDetailsServiceTests {
         assertThat(issuersInEffect(clientId, currentZoneId)).isEmpty();
         assertThat(storedAdditionalInformation(clientId, otherZoneId)).isEqualTo(otherZoneBefore);
         assertThat(issuersInEffect(clientId, otherZoneId)).containsExactly("https://one.example.com");
+    }
+
+    // The additional information is written back only if it is still the value that was read. A change that lands in
+    // between and differs only by case or accents is a change too. MySQL compares a string by the collation of its
+    // column, and the default one ignores both, so the comparison has to be byte by byte there. The other databases
+    // compare exactly, so this passes on them without the fix; on MySQL it fails without it.
+    @ParameterizedTest
+    @CsvSource({"Client, CLIENT", "Client, Cliént"})
+    void deleteFederatedClientJwtKeepsAConcurrentChangeThatDiffersOnlyByCaseOrAccents(String before, String after) {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                Map.of("name", before, JWT_CREDS, List.of(Map.of("iss", "https://one.example.com", "sub", "subject"))));
+        String concurrentlyChanged = storedAdditionalInformation(clientId, currentZoneId).replace(before, after);
+        assertThat(concurrentlyChanged).isNotEqualTo(storedAdditionalInformation(clientId, currentZoneId));
+        doAnswer(invocation -> {
+            // another writer lands after the delete has read the additional information and before it writes it back
+            assertThat(jdbcTemplate.update("update oauth_client_details set additional_information = ? where client_id = ? and identity_zone_id = ?",
+                    concurrentlyChanged, clientId, currentZoneId)).isOne();
+            return invocation.callRealMethod();
+        }).when(service).updateClientJwtConfig(eq(clientId), any(), eq(currentZoneId));
+
+        service.deleteClientJwtCredential(clientId, new ClientJwtCredential("subject", "https://one.example.com", null), currentZoneId);
+
+        assertThat(storedAdditionalInformation(clientId, currentZoneId)).as("the concurrent change is kept").isEqualTo(concurrentlyChanged);
+        assertThat(issuersInEffect(clientId, currentZoneId)).as("the credential stays, the delete can be sent again").containsExactly("https://one.example.com");
+    }
+
+    // MySQL and MariaDB get the byte-exact statement, the other databases the standard one. The statement is one of the
+    // two constants itself, not a string built from them.
+    @ParameterizedTest
+    @CsvSource({"MySQL, true", "MariaDB, true", "PostgreSQL, false", "HSQL Database Engine, false", "Other, false"})
+    void theUnchangedAdditionalInformationIsComparedByteByByteOnMysqlAndMariaDbOnly(String databaseProductName, boolean byteExact) {
+        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedAdditionalInformationStatementFor(databaseProductName))
+                .isSameAs(byteExact ? UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT : UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT);
+    }
+
+    @Test
+    void theUnchangedAdditionalInformationIsComparedByTheStandardStatementWithoutADatabaseProductName() {
+        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedAdditionalInformationStatementFor(null))
+                .isSameAs(UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT);
     }
 
     // Written as older UAA versions stored it.
