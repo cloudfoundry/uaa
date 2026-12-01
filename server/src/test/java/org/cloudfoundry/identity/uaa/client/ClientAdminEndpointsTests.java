@@ -1266,11 +1266,13 @@ class ClientAdminEndpointsTests {
     }
 
     // The jwks_uri is listed without user information (user:password@), which can hold a password. The rest of the
-    // address stays as stored, including the port and an encoded query.
+    // address stays as stored, including the port, Unicode characters and percent escapes.
     @ParameterizedTest
     @CsvSource({
             "https://keys.example.com/token_keys, https://keys.example.com/token_keys",
             "https://keys-user:keys-password@keys.example.com:8443/token_keys?tenant=a%20b, https://keys.example.com:8443/token_keys?tenant=a%20b",
+            "https://keys-user:keys-password@keys.example.com/réalm/keys?tenant=a%20b, https://keys.example.com/réalm/keys?tenant=a%20b",
+            "https://keys-user:keys-password@keys.example.com/r%C3%A9alm/keys?tenant=例, https://keys.example.com/r%C3%A9alm/keys?tenant=例",
             "https://keys-user@keys.example.com/token_keys, https://keys.example.com/token_keys"
     })
     void changeClientJwtResponseListsTheJwksUriWithoutUserInformation(String storedJwksUri, String listedJwksUri) {

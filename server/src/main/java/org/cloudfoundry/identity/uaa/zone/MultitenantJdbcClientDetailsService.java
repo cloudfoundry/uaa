@@ -23,6 +23,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.InvalidDataAccessResourceUsageException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -49,6 +50,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static java.util.Collections.emptySet;
@@ -108,25 +110,37 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private static final String DEFAULT_UPDATE_CLIENT_JWT_CONFIG_STATEMENT =
             BASE_UPDATE_STATEMENT + "client_jwt_config = ? where client_id = ? and identity_zone_id = ?";
 
-    private static final String SELECT_ADDITIONAL_INFORMATION_STATEMENT =
-            "select additional_information from oauth_client_details where client_id = ? and identity_zone_id = ?";
+    static final String SELECT_CLIENT_JWT_STATE_STATEMENT =
+            "select client_jwt_config, additional_information from oauth_client_details where client_id = ? and identity_zone_id = ?";
 
-    // Writes the additional information only if it is still the value that was read. There are two complete statements;
-    // the database decides which one is used (see updateUnchangedAdditionalInformationStatementFor). No statement is put
-    // together at run time, and both take the same values as bound parameters, in the same order.
-    static final String UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT = """
-            update oauth_client_details set additional_information = ?
+    // Both credential stores must still match the same snapshot before either is written. The comparisons are
+    // null-safe because client_jwt_config and additional_information can both be null.
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
             where client_id = ? and identity_zone_id = ?
-            and additional_information = ?""";
+            and client_jwt_config is not distinct from ?
+            and additional_information is not distinct from ?""";
+
+    // HSQLDB cannot compare CLOBs directly and needs explicit parameter types for IS NOT DISTINCT FROM.
+    // Its maximum VARCHAR length covers every snapshot that can be read into a Java String without truncation.
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and cast(client_jwt_config as varchar(2147483647)) is not distinct from cast(? as varchar(2147483647))
+            and additional_information is not distinct from cast(? as varchar(4096))""";
 
     // MySQL and MariaDB compare two strings by the collation of the column, and the default one ignores case and accents
     // (older ones also trailing spaces). This one compares the two values as their UTF-8 bytes, whatever the character
     // set of the column and of the connection.
-    static final String UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT = """
-            update oauth_client_details set additional_information = ?
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
             where client_id = ? and identity_zone_id = ?
+            and cast(convert(client_jwt_config using utf8mb4) as binary)
+            <=> cast(convert(? using utf8mb4) as binary)
             and cast(convert(additional_information using utf8mb4) as binary)
-            = cast(convert(? using utf8mb4) as binary)""";
+            <=> cast(convert(? using utf8mb4) as binary)""";
+
+    private static final int MAX_CLIENT_JWT_DELETE_ATTEMPTS = 5;
 
     static final String DEFAULT_DELETE_STATEMENT =
             "delete from oauth_client_details where client_id = ? and identity_zone_id = ?";
@@ -145,8 +159,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     private JdbcListFactory listFactory;
 
-    // Chosen on first use by the database, see updateUnchangedAdditionalInformationStatement().
-    private volatile String cachedUpdateUnchangedAdditionalInformationStatement;
+    // Chosen on first use by the database, see updateUnchangedClientJwtStateStatement().
+    private volatile String cachedUpdateUnchangedClientJwtStateStatement;
 
     public MultitenantJdbcClientDetailsService(
             final NamedParameterJdbcTemplate jdbcTemplate,
@@ -380,47 +394,68 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     @Override
     public void deleteClientJwtCredential(String clientId, ClientJwtCredential keyConfig, String zoneId) throws NoSuchClientException {
-        UaaClientDetails uaaUaaClientDetails = (UaaClientDetails) loadClientByClientId(clientId, zoneId);
-        ClientJwtConfiguration existingConfig = uaaUaaClientDetails != null ? ClientJwtConfiguration.readValue(uaaUaaClientDetails) : null;
         ClientJwtConfiguration clientJwtConfiguration = new ClientJwtConfiguration(List.of(keyConfig));
-        ClientJwtConfiguration result = ClientJwtConfiguration.delete(existingConfig, clientJwtConfiguration);
-        List<String> rows = jdbcTemplate.queryForList(SELECT_ADDITIONAL_INFORMATION_STATEMENT, String.class, clientId, zoneId);
-        String storedAdditionalInformation = rows.isEmpty() ? null : rows.getFirst();
-        String additionalInformation = withoutOlderJwtCredential(storedAdditionalInformation, keyConfig);
-        // Resolved before anything is written, so that a failure to look it up leaves the client as it is.
-        String updateUnchanged = additionalInformation != null ? updateUnchangedAdditionalInformationStatement() : null;
-        updateClientJwtConfig(clientId, result != null ? JsonUtils.writeValueAsString(result) : null, zoneId);
-        if (additionalInformation != null) {
-            // Written only if it is still the value that was read, so that a change of the client in the meantime is
-            // not replaced. The response lists what is in effect then, and the delete can be sent again.
-            jdbcTemplate.update(updateUnchanged, additionalInformation, clientId, zoneId, storedAdditionalInformation);
+        for (int attempt = 0; attempt < MAX_CLIENT_JWT_DELETE_ATTEMPTS; attempt++) {
+            ClientJwtState stored = readClientJwtState(clientId, zoneId);
+            ClientJwtConfiguration result = ClientJwtConfiguration.delete(
+                    ClientJwtConfiguration.readValue(stored.clientJwtConfig()), clientJwtConfiguration);
+            String clientJwtConfig = result != null ? JsonUtils.writeValueAsString(result) : null;
+            String additionalInformation = withoutOlderJwtCredential(stored.additionalInformation(), keyConfig);
+            if (additionalInformation == null) {
+                additionalInformation = stored.additionalInformation();
+            }
+            if (Objects.equals(clientJwtConfig, stored.clientJwtConfig())
+                    && Objects.equals(additionalInformation, stored.additionalInformation())) {
+                return;
+            }
+            // A concurrent writer invalidates the entire snapshot. Re-read and reapply the deletion rather than
+            // letting the two stores retain different deletions and restore credentials when merged for authentication.
+            if (jdbcTemplate.update(updateUnchangedClientJwtStateStatement(), clientJwtConfig, additionalInformation,
+                    clientId, zoneId, stored.clientJwtConfig(), stored.additionalInformation()) == 1) {
+                return;
+            }
+        }
+        throw new OptimisticLockingFailureException("Client JWT configuration changed concurrently; retry the request");
+    }
+
+    private record ClientJwtState(String clientJwtConfig, String additionalInformation) {
+    }
+
+    private ClientJwtState readClientJwtState(String clientId, String zoneId) {
+        try {
+            return jdbcTemplate.queryForObject(SELECT_CLIENT_JWT_STATE_STATEMENT,
+                    (rs, _) -> new ClientJwtState(rs.getString(1), rs.getString(2)), clientId, zoneId);
+        } catch (EmptyResultDataAccessException _) {
+            throw new NoSuchClientException("No client with requested id: " + clientId);
         }
     }
 
-    private String updateUnchangedAdditionalInformationStatement() {
-        String statement = cachedUpdateUnchangedAdditionalInformationStatement;
+    private String updateUnchangedClientJwtStateStatement() {
+        String statement = cachedUpdateUnchangedClientJwtStateStatement;
         if (statement == null) {
             try {
-                statement = updateUnchangedAdditionalInformationStatementFor(
+                statement = updateUnchangedClientJwtStateStatementFor(
                         JdbcUtils.extractDatabaseMetaData(jdbcTemplate.getDataSource(), DatabaseMetaData::getDatabaseProductName));
             } catch (MetaDataAccessException e) {
                 throw new DataAccessResourceFailureException("Could not determine the database product", e);
             }
-            cachedUpdateUnchangedAdditionalInformationStatement = statement;
+            cachedUpdateUnchangedClientJwtStateStatement = statement;
         }
         return statement;
     }
 
     /**
-     * Chooses one of the two complete statements; it never builds one. MySQL and MariaDB (the driver reports either
-     * name) compare strings by the collation of the column, so they get the byte-exact statement. PostgreSQL and HSQLDB
-     * compare strings exactly with =; they, and any other database, get the standard statement.
+     * Chooses a complete statement; it never builds one. MySQL and MariaDB get a byte-exact comparison independent
+     * of column collation, HSQLDB casts its CLOB column to VARCHAR, and PostgreSQL uses the standard comparison.
      */
-    static String updateUnchangedAdditionalInformationStatementFor(String databaseProductName) {
+    static String updateUnchangedClientJwtStateStatementFor(String databaseProductName) {
         if ("MySQL".equalsIgnoreCase(databaseProductName) || "MariaDB".equalsIgnoreCase(databaseProductName)) {
-            return UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT;
+            return UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT;
         }
-        return UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT;
+        if ("HSQL Database Engine".equalsIgnoreCase(databaseProductName)) {
+            return UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT;
+        }
+        return UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT;
     }
 
     /**
@@ -440,6 +475,9 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
             });
         } catch (JsonUtils.JsonUtilException _) {
             // not read for client authentication either
+            return null;
+        }
+        if (additionalInformation == null) {
             return null;
         }
         boolean removed = removeJwtCredential(additionalInformation, credential);

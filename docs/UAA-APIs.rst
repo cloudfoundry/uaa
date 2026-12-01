@@ -3339,6 +3339,18 @@ counts as two::
 Deleting compares the subject verbatim, so a pattern removes the credential registered under
 that pattern and not the subjects it matches.
 
+A federated-credential delete updates ``client_jwt_config`` and legacy ``jwt_creds`` in the
+client's additional information atomically, preserving other credentials and any JWK set or
+``jwks_uri``. If either value changes after the read, the delete reads both again and retries.
+After five failed attempts it returns the following response without applying a partial deletion;
+the caller can retry the request::
+
+    409 Conflict
+    {
+      "error": "conflict",
+      "error_description": "Client JWT configuration changed concurrently; retry the request"
+    }
+
 For rolling-upgrade compatibility, a stored pattern is returned with the same value mirrored
 into ``sub``. Register a new pattern with ``sub_pattern`` only. If both fields are submitted,
 their values must be identical.

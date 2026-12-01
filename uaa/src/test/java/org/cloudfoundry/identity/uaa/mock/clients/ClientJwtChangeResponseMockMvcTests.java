@@ -12,13 +12,16 @@ import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,10 +32,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
@@ -58,15 +62,16 @@ class ClientJwtChangeResponseMockMvcTests {
     private static final String LEGACY_ISSUER = "https://legacy.example.com";
     private static final String OTHER_LEGACY_ISSUER = "https://other-legacy.example.com";
     private static final String LEGACY_SUBJECT = "legacy-subject";
+    private static final String SELECT_CLIENT_JWT_STATE =
+            "select client_jwt_config, additional_information from oauth_client_details where client_id = ? and identity_zone_id = ?";
 
     @Autowired
     private MockMvc mockMvc;
     @Autowired
     private TestClient testClient;
-    @Autowired
-    private JdbcTemplate jdbcTemplate;
-    // a spy, so that one test can hold a request; the others use it as it is
     @MockitoSpyBean
+    private JdbcTemplate jdbcTemplate;
+    @Autowired
     private MultitenantJdbcClientDetailsService clientService;
 
     private String adminToken;
@@ -134,16 +139,22 @@ class ClientJwtChangeResponseMockMvcTests {
     }
 
     // A jwks_uri can carry user information, which can hold a password. The response leaves it out and keeps the rest
-    // of the address (path and query) as stored.
-    @Test
-    void responseOfAJwksUriChangeLeavesOutUserInformation() throws Exception {
+    // of the address as stored, including Unicode paths decoded by URI normalization and existing query escapes.
+    @ParameterizedTest
+    @CsvSource({
+            "/token_keys?tenant=a, /token_keys?tenant=a",
+            "/r%C3%A9alm/keys?tenant=a%20b, /réalm/keys?tenant=a%20b",
+            "/réalm/keys?tenant=例, /réalm/keys?tenant=例"
+    })
+    void responseOfAJwksUriChangeLeavesOutUserInformation(String requestedPathAndQuery, String storedPathAndQuery) throws Exception {
         String clientId = createClient();
 
         MvcResult result = change(clientId, ClientJwtChangeRequest.ChangeMode.ADD,
-                jwksUri("https://keys-user:keys-password@first.example.com/token_keys?tenant=a"));
+                jwksUri("https://keys-user:keys-password@first.example.com" + requestedPathAndQuery));
 
         assertThat(result.getResponse().getStatus()).isEqualTo(200);
-        assertThat(body(result)).containsEntry("jwks_uri", "https://first.example.com/token_keys?tenant=a");
+        assertThat(read(clientId)).containsEntry("jwks_uri", "https://keys-user:keys-password@first.example.com" + storedPathAndQuery);
+        assertThat(body(result)).containsEntry("jwks_uri", "https://first.example.com" + storedPathAndQuery);
         assertThat(result.getResponse().getContentAsString()).doesNotContain("keys-user", "keys-password");
     }
 
@@ -202,24 +213,15 @@ class ClientJwtChangeResponseMockMvcTests {
         assertThat(storedAdditionalInformation(clientId)).containsEntry("name", "kept");
     }
 
-    // The delete writes the additional information only if it is still the value it read. Here a general update of the
-    // client lands between that read and the write; the delete must not replace it. The request is held when it
-    // writes client_jwt_config, which is after the read and before the write of the additional information.
+    // A general update lands after the delete reads both stores. The delete must re-read the migrated credentials
+    // and remove the requested one while keeping the concurrent metadata change.
     @Test
     void deleteOfAFederatedCredentialInTheOlderFormDoesNotReplaceAGeneralUpdateInTheMeantime() throws Exception {
         String clientId = createClient();
         storeAdditionalInformation(clientId, Map.of(ClientJwtConfiguration.JWT_CREDS, List.of(legacyCredential(LEGACY_ISSUER))));
         CountDownLatch held = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            boolean inDelete = Arrays.stream(Thread.currentThread().getStackTrace())
-                    .anyMatch(frame -> frame.getMethodName().equals("deleteClientJwtCredential"));
-            if (inDelete) {
-                held.countDown();
-                assertThat(release.await(30, TimeUnit.SECONDS)).as("released").isTrue();
-            }
-            return invocation.callRealMethod();
-        }).when(clientService).updateClientJwtConfig(eq(clientId), any(), anyString());
+        holdFirstJwtStateRead(clientId, held, release);
 
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
             Future<MvcResult> delete = executor.submit(() ->
@@ -230,9 +232,98 @@ class ClientJwtChangeResponseMockMvcTests {
             } finally {
                 release.countDown();
             }
-            assertThat(delete.get(30, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(200);
+            MvcResult result = delete.get(30, TimeUnit.SECONDS);
+            assertThat(result.getResponse().getStatus()).isEqualTo(200);
+            assertThat(issuersOf(body(result))).isEmpty();
         }
         assertThat(storedAdditionalInformation(clientId)).containsEntry("name", "renamed");
+        assertThat(issuersInEffect(clientId)).isEmpty();
+    }
+
+    // Hold the first snapshot until a second delete finishes. Both credentials are duplicated in both stores;
+    // neither delete may restore the other credential. Mixed JWK/URI trust must survive both deletions too.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void concurrentCredentialDeletesRemoveBothCopiesAndKeepExistingKeyConfiguration(boolean inlineKeys) throws Exception {
+        String clientId = createClient();
+        String keyUri = "https://keys.example.com/token_keys";
+        assertThat(change(clientId, ClientJwtChangeRequest.ChangeMode.ADD,
+                inlineKeys ? keys("key-1", MODULUS_STORED) : jwksUri(keyUri)).getResponse().getStatus()).isEqualTo(200);
+        assertThat(change(clientId, ClientJwtChangeRequest.ChangeMode.ADD,
+                federated(LEGACY_ISSUER, LEGACY_SUBJECT)).getResponse().getStatus()).isEqualTo(200);
+        assertThat(change(clientId, ClientJwtChangeRequest.ChangeMode.ADD,
+                federated(OTHER_LEGACY_ISSUER, LEGACY_SUBJECT)).getResponse().getStatus()).isEqualTo(200);
+        storeAdditionalInformation(clientId, Map.of("name", "kept", ClientJwtConfiguration.JWT_CREDS,
+                List.of(legacyCredential(LEGACY_ISSUER), legacyCredential(OTHER_LEGACY_ISSUER))));
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        holdFirstJwtStateRead(clientId, held, release);
+
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<MvcResult> first = executor.submit(() ->
+                    change(clientId, ClientJwtChangeRequest.ChangeMode.DELETE, federated(LEGACY_ISSUER, LEGACY_SUBJECT)));
+            try {
+                assertThat(held.await(30, TimeUnit.SECONDS)).as("the first delete has read both stores").isTrue();
+                MvcResult second = change(clientId, ClientJwtChangeRequest.ChangeMode.DELETE,
+                        federated(OTHER_LEGACY_ISSUER, LEGACY_SUBJECT));
+                assertThat(second.getResponse().getStatus()).isEqualTo(200);
+                assertThat(issuersOf(body(second))).containsExactly(LEGACY_ISSUER);
+            } finally {
+                release.countDown();
+            }
+            MvcResult result = first.get(30, TimeUnit.SECONDS);
+            assertThat(result.getResponse().getStatus()).isEqualTo(200);
+            assertThat(issuersOf(body(result))).isEmpty();
+            if (inlineKeys) {
+                assertThat(kidsOf(body(result))).containsExactly("key-1");
+                assertThat(storedModulus(clientId, "key-1")).isEqualTo(MODULUS_STORED);
+            } else {
+                assertThat(body(result)).containsEntry("jwks_uri", keyUri);
+            }
+        }
+        assertThat(issuersInEffect(clientId)).isEmpty();
+        assertThat(ClientJwtConfiguration.readValue(storedClientJwtConfig(clientId)).getClientJwtCredentials()).isNull();
+        assertThat(storedAdditionalInformation(clientId)).containsEntry("name", "kept")
+                .doesNotContainKey(ClientJwtConfiguration.JWT_CREDS);
+    }
+
+    @Test
+    void repeatedConcurrentChangesReturnConflictWithoutPartiallyDeletingCredentials() throws Exception {
+        String clientId = createClient();
+        assertThat(change(clientId, ClientJwtChangeRequest.ChangeMode.ADD,
+                federated(LEGACY_ISSUER, LEGACY_SUBJECT)).getResponse().getStatus()).isEqualTo(200);
+        storeAdditionalInformation(clientId, Map.of(ClientJwtConfiguration.JWT_CREDS, List.of(legacyCredential(LEGACY_ISSUER))));
+        String configBefore = storedClientJwtConfig(clientId);
+        AtomicInteger changes = new AtomicInteger();
+        doAnswer(invocation -> {
+            Object snapshot = invocation.callRealMethod();
+            jdbcTemplate.update("update oauth_client_details set additional_information=? where client_id=? and identity_zone_id='uaa'",
+                    JsonUtils.writeValueAsString(Map.of("name", "changed-" + changes.incrementAndGet(),
+                            ClientJwtConfiguration.JWT_CREDS, List.of(legacyCredential(LEGACY_ISSUER)))), clientId);
+            return snapshot;
+        }).when(jdbcTemplate).queryForObject(eq(SELECT_CLIENT_JWT_STATE), any(RowMapper.class), eq(clientId), eq("uaa"));
+
+        MvcResult result = change(clientId, ClientJwtChangeRequest.ChangeMode.DELETE, federated(LEGACY_ISSUER, LEGACY_SUBJECT));
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(409);
+        assertThat(body(result)).containsEntry("error", "conflict")
+                .containsEntry("error_description", "Client JWT configuration changed concurrently; retry the request");
+        assertThat(changes.get()).isEqualTo(5);
+        assertThat(storedClientJwtConfig(clientId)).isEqualTo(configBefore);
+        assertThat(storedAdditionalInformation(clientId)).containsEntry("name", "changed-5");
+        assertThat(issuersInEffect(clientId)).containsExactly(LEGACY_ISSUER);
+    }
+
+    private void holdFirstJwtStateRead(String clientId, CountDownLatch held, CountDownLatch release) {
+        AtomicBoolean firstRead = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Object snapshot = invocation.callRealMethod();
+            if (firstRead.getAndSet(false)) {
+                held.countDown();
+                assertThat(release.await(30, TimeUnit.SECONDS)).as("released").isTrue();
+            }
+            return snapshot;
+        }).when(jdbcTemplate).queryForObject(eq(SELECT_CLIENT_JWT_STATE), any(RowMapper.class), eq(clientId), eq("uaa"));
     }
 
     private String createClient() throws Exception {

@@ -81,12 +81,17 @@ repeated `kid`, as before.
 The key set of a client is changed with `PUT /oauth/clients/{id}/clientjwt` (requiring `clients.trust`, `clients.admin`
 or the appropriate zone-admin authority). The response lists the key ids (`kids`), the `jwks_uri` and the federated
 credentials (`jwt_creds`) of the client as stored when the request finished, the same as a read of the client returns,
-except that the `jwks_uri` is listed without user information (`user:password@`). The `jwks_uri` is omitted when the
-client has none. Changes of one client that arrive at the same time can replace each other; a caller compares the lists
+except that the `jwks_uri` is listed without user information (`user:password@`). Unicode characters and existing percent
+escapes in the stored path and query are retained. The `jwks_uri` is omitted when the client has none.
+Changes of one client that arrive at the same time can replace each other; a caller compares the lists
 with the state it wants and sends the change again if needed. A `kid` confirms the key id, not the key: `ADD` keeps a
 key that is already stored under the same `kid`, and `UPDATE` replaces it. `ADD` also keeps a stored `jwks_uri`, and
 `UPDATE` replaces it. A delete of a federated credential also removes it from `jwt_creds` in the additional information
-of the client, where older UAA versions kept federated credentials.
+of the client, where older UAA versions kept federated credentials. A federated-credential delete updates both stores
+atomically, so concurrent deletes cannot leave different deletions in the two stores and restore credentials when merged.
+If either stored value changes after the read, the delete reads both values again and reapplies the deletion, for up to
+five attempts. Continued conflicts return HTTP `409 Conflict` with error `conflict`; the request has applied no partial
+deletion, and the caller can retry it. The delete keeps other credentials and any JWK set or `jwks_uri`.
 A general update of a client, `PUT /oauth/clients/{id}`, changes `client_jwt_config`
 and `jwt_creds` only for admin callers, callers with `clients.admin`, and callers with `clients.trust` for their own
 client. For other callers the stored `client_jwt_config` string stays byte-for-byte unchanged, including repeated keys

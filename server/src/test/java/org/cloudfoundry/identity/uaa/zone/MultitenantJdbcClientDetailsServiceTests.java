@@ -25,7 +25,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.core.Authentication;
@@ -44,6 +48,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,13 +56,16 @@ import static org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration.JWT_CR
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientConstants.REQUIRED_USER_GROUPS;
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientDetailsModification.SECRET;
 import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.DEFAULT_DELETE_STATEMENT;
-import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT;
-import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT;
+import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT;
+import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT;
+import static org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
@@ -662,10 +670,8 @@ class MultitenantJdbcClientDetailsServiceTests {
         assertThat(issuersInEffect(clientId, otherZoneId)).containsExactly("https://one.example.com");
     }
 
-    // The additional information is written back only if it is still the value that was read. A change that lands in
-    // between and differs only by case or accents is a change too. MySQL compares a string by the collation of its
-    // column, and the default one ignores both, so the comparison has to be byte by byte there. The other databases
-    // compare exactly, so this passes on them without the fix; on MySQL it fails without it.
+    // A case/accent-only change must invalidate the snapshot too, including on case-insensitive MySQL columns.
+    // The retry removes the credential while keeping the concurrently changed name.
     @ParameterizedTest
     @CsvSource({"Client, CLIENT", "Client, Cliént"})
     void deleteFederatedClientJwtKeepsAConcurrentChangeThatDiffersOnlyByCaseOrAccents(String before, String after) {
@@ -673,32 +679,168 @@ class MultitenantJdbcClientDetailsServiceTests {
                 Map.of("name", before, JWT_CREDS, List.of(Map.of("iss", "https://one.example.com", "sub", "subject"))));
         String concurrentlyChanged = storedAdditionalInformation(clientId, currentZoneId).replace(before, after);
         assertThat(concurrentlyChanged).isNotEqualTo(storedAdditionalInformation(clientId, currentZoneId));
-        doAnswer(invocation -> {
-            // another writer lands after the delete has read the additional information and before it writes it back
+        beforeFirstJwtStateWrite(() -> {
             assertThat(jdbcTemplate.update("update oauth_client_details set additional_information = ? where client_id = ? and identity_zone_id = ?",
                     concurrentlyChanged, clientId, currentZoneId)).isOne();
-            return invocation.callRealMethod();
-        }).when(service).updateClientJwtConfig(eq(clientId), any(), eq(currentZoneId));
+        });
 
         service.deleteClientJwtCredential(clientId, new ClientJwtCredential("subject", "https://one.example.com", null), currentZoneId);
 
-        assertThat(storedAdditionalInformation(clientId, currentZoneId)).as("the concurrent change is kept").isEqualTo(concurrentlyChanged);
-        assertThat(issuersInEffect(clientId, currentZoneId)).as("the credential stays, the delete can be sent again").containsExactly("https://one.example.com");
+        assertThat(JsonUtils.readValueAsMap(storedAdditionalInformation(clientId, currentZoneId)))
+                .containsEntry("name", after).doesNotContainKey(JWT_CREDS);
+        assertThat(issuersInEffect(clientId, currentZoneId)).isEmpty();
     }
 
-    // MySQL and MariaDB get the byte-exact statement, the other databases the standard one. The statement is one of the
-    // two constants itself, not a string built from them.
     @ParameterizedTest
-    @CsvSource({"MySQL, true", "MariaDB, true", "PostgreSQL, false", "HSQL Database Engine, false", "Other, false"})
-    void theUnchangedAdditionalInformationIsComparedByteByByteOnMysqlAndMariaDbOnly(String databaseProductName, boolean byteExact) {
-        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedAdditionalInformationStatementFor(databaseProductName))
-                .isSameAs(byteExact ? UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_BYTE_EXACT_STATEMENT : UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT);
+    @CsvSource({"Client, CLIENT", "Client, Cliént"})
+    void deleteFederatedClientJwtKeepsAConcurrentJwtConfigChangeThatDiffersOnlyByCaseOrAccents(String before, String after) {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                OlderJwtCreds.TOP_LEVEL_LIST.additionalInformation("https://one.example.com"));
+        ClientJwtConfiguration config = new ClientJwtConfiguration(List.of(
+                new ClientJwtCredential("subject", "https://one.example.com", null),
+                new ClientJwtCredential(before, "https://kept.example.com", null)));
+        String storedConfig = JsonUtils.writeValueAsString(config);
+        service.updateClientJwtConfig(clientId, storedConfig, currentZoneId);
+        beforeFirstJwtStateWrite(() -> service.updateClientJwtConfig(clientId, storedConfig.replace(before, after), currentZoneId));
+
+        service.deleteClientJwtCredential(clientId, new ClientJwtCredential("subject", "https://one.example.com", null), currentZoneId);
+
+        assertThat(ClientJwtConfiguration.readValue(storedClientJwtConfig(clientId)).getClientJwtCredentials())
+                .containsExactly(new ClientJwtCredential(after, "https://kept.example.com", null));
+        assertThat(issuersInEffect(clientId, currentZoneId)).containsExactly("https://kept.example.com");
+    }
+
+    // The second delete completes after the first one has read both stores but before it attempts its write.
+    // A stale write must retry both stores together, keeping both deletions and the unrelated credential/URI.
+    @ParameterizedTest
+    @EnumSource(OlderJwtCreds.class)
+    void concurrentFederatedDeletesRemoveBothCredentialsFromBothStores(OlderJwtCreds form) {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                form.additionalInformation("https://one.example.com", "https://two.example.com", "https://kept.example.com"));
+        ClientJwtConfiguration config = new ClientJwtConfiguration(List.of(
+                new ClientJwtCredential("subject", "https://one.example.com", null),
+                new ClientJwtCredential("subject", "https://two.example.com", null),
+                new ClientJwtCredential("subject", "https://kept.example.com", null)));
+        config.setJwksUri("https://keys.example.com/token_keys");
+        service.updateClientJwtConfig(clientId, JsonUtils.writeValueAsString(config), currentZoneId);
+        beforeFirstJwtStateWrite(() -> service.deleteClientJwtCredential(clientId,
+                new ClientJwtCredential("subject", "https://two.example.com", null), currentZoneId));
+
+        service.deleteClientJwtCredential(clientId, new ClientJwtCredential("subject", "https://one.example.com", null), currentZoneId);
+
+        assertThat(issuersInEffect(clientId, currentZoneId)).containsExactly("https://kept.example.com");
+        ClientJwtConfiguration storedConfig = ClientJwtConfiguration.readValue(storedClientJwtConfig(clientId));
+        assertThat(storedConfig.getJwksUri()).isEqualTo("https://keys.example.com/token_keys");
+        assertThat(storedConfig.getClientJwtCredentials()).extracting(ClientJwtCredential::getIssuer)
+                .containsExactly("https://kept.example.com");
+        Map<String, Object> additionalInformation = JsonUtils.readValueAsMap(storedAdditionalInformation(clientId, currentZoneId));
+        assertThat(additionalInformation).containsEntry("name", "kept");
+        assertThat(ClientJwtConfiguration.fromJwtCredsValue(form.storedCredentials(additionalInformation)).getClientJwtCredentials())
+                .extracting(ClientJwtCredential::getIssuer).containsExactly("https://kept.example.com");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"null", "{ \"name\" : \"kept\" }"})
+    void deleteFederatedClientJwtPreservesAdditionalInformationWithoutLegacyCredentials(String additionalInformation) {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId, Map.of());
+        jdbcTemplate.update("update oauth_client_details set additional_information = ? where client_id = ? and identity_zone_id = ?",
+                additionalInformation, clientId, currentZoneId);
+        ClientJwtCredential credential = new ClientJwtCredential("subject", "https://one.example.com", null);
+        service.addClientJwtCredential(clientId, credential, currentZoneId, false);
+
+        service.deleteClientJwtCredential(clientId, credential, currentZoneId);
+        service.deleteClientJwtCredential(clientId, credential, currentZoneId);
+
+        assertThat(storedClientJwtConfig(clientId)).isNull();
+        assertThat(storedAdditionalInformation(clientId, currentZoneId)).isEqualTo(additionalInformation);
     }
 
     @Test
-    void theUnchangedAdditionalInformationIsComparedByTheStandardStatementWithoutADatabaseProductName() {
-        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedAdditionalInformationStatementFor(null))
-                .isSameAs(UPDATE_UNCHANGED_ADDITIONAL_INFORMATION_STATEMENT);
+    void deleteFederatedClientJwtReportsAClientRemovedAfterTheRead() {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                OlderJwtCreds.TOP_LEVEL_LIST.additionalInformation("https://one.example.com"));
+        beforeFirstJwtStateWrite(() -> service.removeClientDetails(clientId, currentZoneId));
+
+        assertThatThrownBy(() -> service.deleteClientJwtCredential(clientId,
+                new ClientJwtCredential("subject", "https://one.example.com", null), currentZoneId))
+                .isInstanceOf(NoSuchClientException.class);
+    }
+
+    @Test
+    void deleteFederatedClientJwtExhaustsConflictsWithoutPartiallyDeletingCredentials() {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                OlderJwtCreds.TOP_LEVEL_LIST.additionalInformation("https://one.example.com"));
+        ClientJwtCredential credential = new ClientJwtCredential("subject", "https://one.example.com", null);
+        service.addClientJwtCredential(clientId, credential, currentZoneId, false);
+        String configBefore = storedClientJwtConfig(clientId);
+        String additionalBefore = storedAdditionalInformation(clientId, currentZoneId);
+        doReturn(0).when(spyJdbcTemplate).update(argThat(MultitenantJdbcClientDetailsServiceTests::isJwtStateUpdate), any(Object[].class));
+
+        assertThatThrownBy(() -> service.deleteClientJwtCredential(clientId, credential, currentZoneId))
+                .isInstanceOf(OptimisticLockingFailureException.class).hasMessageContaining("retry");
+
+        verify(spyJdbcTemplate, times(5)).update(argThat(MultitenantJdbcClientDetailsServiceTests::isJwtStateUpdate), any(Object[].class));
+        assertThat(storedClientJwtConfig(clientId)).isEqualTo(configBefore);
+        assertThat(storedAdditionalInformation(clientId, currentZoneId)).isEqualTo(additionalBefore);
+    }
+
+    @Test
+    void deleteFederatedClientJwtWriteFailureDoesNotPartiallyDeleteCredentials() {
+        String clientId = addClientWithAdditionalInformation(baseClientDetails.getClientId(), currentZoneId,
+                OlderJwtCreds.TOP_LEVEL_LIST.additionalInformation("https://one.example.com"));
+        ClientJwtCredential credential = new ClientJwtCredential("subject", "https://one.example.com", null);
+        service.addClientJwtCredential(clientId, credential, currentZoneId, false);
+        String configBefore = storedClientJwtConfig(clientId);
+        String additionalBefore = storedAdditionalInformation(clientId, currentZoneId);
+        doThrow(new DataAccessResourceFailureException("Database unavailable")).when(spyJdbcTemplate)
+                .update(argThat(MultitenantJdbcClientDetailsServiceTests::isJwtStateUpdate), any(Object[].class));
+
+        assertThatThrownBy(() -> service.deleteClientJwtCredential(clientId, credential, currentZoneId))
+                .isInstanceOf(DataAccessResourceFailureException.class);
+
+        assertThat(storedClientJwtConfig(clientId)).isEqualTo(configBefore);
+        assertThat(storedAdditionalInformation(clientId, currentZoneId)).isEqualTo(additionalBefore);
+    }
+
+    private static boolean isJwtStateUpdate(String sql) {
+        return UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT.equals(sql)
+                || UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT.equals(sql)
+                || UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT.equals(sql);
+    }
+
+    private void beforeFirstJwtStateWrite(Runnable concurrentChange) {
+        AtomicBoolean firstWrite = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            if (firstWrite.getAndSet(false)) {
+                concurrentChange.run();
+            }
+            return invocation.callRealMethod();
+        }).when(spyJdbcTemplate).update(argThat(MultitenantJdbcClientDetailsServiceTests::isJwtStateUpdate), any(Object[].class));
+    }
+
+    private String storedClientJwtConfig(String clientId) {
+        return jdbcTemplate.queryForObject("select client_jwt_config from oauth_client_details where client_id = ? and identity_zone_id = ?",
+                String.class, clientId, currentZoneId);
+    }
+
+    // MySQL/MariaDB need byte-exact comparison and HSQLDB needs a CLOB cast. Each gets a complete constant.
+    @ParameterizedTest
+    @CsvSource({"MySQL, MYSQL", "MariaDB, MYSQL", "PostgreSQL, STANDARD", "HSQL Database Engine, HSQLDB", "Other, STANDARD"})
+    void theUnchangedJwtStateUsesTheDatabaseSpecificStatement(String databaseProductName, String dialect) {
+        String expected = switch (dialect) {
+            case "MYSQL" -> UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT;
+            case "HSQLDB" -> UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT;
+            default -> UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT;
+        };
+        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedClientJwtStateStatementFor(databaseProductName))
+                .isSameAs(expected);
+    }
+
+    @Test
+    void theUnchangedJwtStateIsComparedByTheStandardStatementWithoutADatabaseProductName() {
+        assertThat(MultitenantJdbcClientDetailsService.updateUnchangedClientJwtStateStatementFor(null))
+                .isSameAs(UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT);
     }
 
     // Written as older UAA versions stored it.

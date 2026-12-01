@@ -49,6 +49,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jmx.export.annotation.ManagedMetric;
@@ -670,7 +671,8 @@ public class ClientAdminEndpoints implements ApplicationEventPublisherAware {
             if (uri.getRawUserInfo() == null) {
                 return jwksUri;
             }
-            return UriComponentsBuilder.fromUri(uri).userInfo(null).build(true).toUriString();
+            // A valid stored URI can mix Unicode characters with percent escapes; it need not be fully encoded.
+            return UriComponentsBuilder.fromUri(uri).userInfo(null).build().toUriString();
         } catch (URISyntaxException | IllegalArgumentException _) {
             // stored values are validated as a URI; a value that is not one is left out
             return null;
@@ -725,6 +727,11 @@ public class ClientAdminEndpoints implements ApplicationEventPublisherAware {
     public ResponseEntity<UaaException> handleUaaException(UaaException e) {
         incrementErrorCounts(e);
         return new ResponseEntity<>(e, HttpStatus.valueOf(e.getHttpStatus()));
+    }
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<UaaException> handleConcurrentClientUpdate(OptimisticLockingFailureException e) {
+        return handleUaaException(new UaaException("conflict", e.getMessage(), HttpStatus.CONFLICT.value()));
     }
 
     private void incrementErrorCounts(Exception e) {
