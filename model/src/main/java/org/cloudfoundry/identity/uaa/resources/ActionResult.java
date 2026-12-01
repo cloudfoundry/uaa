@@ -14,6 +14,8 @@
 
 package org.cloudfoundry.identity.uaa.resources;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.io.Serializable;
 
 /**
@@ -22,6 +24,7 @@ import java.io.Serializable;
  * @author Dave Syer
  * 
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ActionResult implements Serializable {
 
     private String status;
