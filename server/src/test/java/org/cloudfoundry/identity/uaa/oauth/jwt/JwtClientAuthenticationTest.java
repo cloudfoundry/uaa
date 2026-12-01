@@ -4,13 +4,18 @@ import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.util.Base64URL;
 import com.nimbusds.jose.util.X509CertUtils;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.JWTParser;
+import com.nimbusds.jwt.SignedJWT;
 import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoBuilder;
@@ -45,6 +50,7 @@ import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -474,6 +480,31 @@ class JwtClientAuthenticationTest {
                 // Then, expect signature failed because mockKeyInfoService creates a corrupted signature
                 .isInstanceOf(BadCredentialsException.class)
                 .hasMessage("Unauthorized client_assertion");
+    }
+
+    @Test
+    void rejectsClientAssertionWhenVerificationKeyHasUnknownEcCurve() throws Exception {
+        jwtClientAuthentication = new JwtClientAuthentication(keyInfoService, oidcMetadataFetcher, externalOAuthAuthenticationManager);
+        ECKey key = new ECKeyGenerator(Curve.P_256).keyID(KEY_ID).generate();
+        ClientJwtConfiguration clientJwtConfiguration = ClientJwtConfiguration.parse(key.toPublicJWK().toJSONString());
+        when(keyInfoService.getTokenEndpointUrl()).thenReturn(issuer);
+        when(oidcMetadataFetcher.fetchJwkSet(clientJwtConfiguration)).thenReturn(new JWKSet(key.toPublicJWK()));
+        SignedJWT token = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES256).keyID(KEY_ID).build(),
+                new JWTClaimsSet.Builder().issuer("identity").subject("identity").audience(issuer)
+                        .jwtID("ec-assertion").expirationTime(Date.from(Instant.now().plusSeconds(120))).build());
+        token.sign(new ECDSASigner(key));
+        Map<String, String[]> parameters = getMockedRequestParameter(null, token.serialize());
+
+        assertThat(jwtClientAuthentication.validateClientJwt(parameters, clientJwtConfiguration, "identity")).isTrue();
+
+        // Keep the matching kid and coordinates: changing only crv must make this key unusable.
+        Map<String, Object> unsupportedKey = key.toPublicJWK().toJSONObject();
+        unsupportedKey.put("crv", "test-crv");
+        when(oidcMetadataFetcher.fetchJwkSet(clientJwtConfiguration)).thenReturn(new JWKSet(JWK.parse(unsupportedKey)));
+
+        assertThatThrownBy(() -> jwtClientAuthentication.validateClientJwt(parameters, clientJwtConfiguration, "identity"))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("Untrusted client_assertion");
     }
 
     @Test

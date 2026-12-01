@@ -3,6 +3,7 @@ package org.cloudfoundry.identity.uaa.oauth.jwt;
 import com.nimbusds.jose.HeaderParameterNames;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKParameterNames;
 import com.nimbusds.jose.jwk.JWKSet;
@@ -20,6 +21,7 @@ public class SignatureVerifier implements Verifier {
     private JWKSet jwk;
 
     public SignatureVerifier(String keyId, String alg, JWK verificationKey) {
+        validateCurve(verificationKey);
         if (keyId == null || alg == null) {
             this.jwk = new JWKSet(verificationKey);
             this.delegate = JsonWebKeyHelper.parseConfiguration(verificationKey.toJSONString()).getKeys().getFirst();
@@ -53,6 +55,7 @@ public class SignatureVerifier implements Verifier {
                 algorithm = Optional.ofNullable(verificationKey.getAlgorithm()).orElse(JWSAlgorithm.HS256.getName());
                 webKey = JWK.parse(webKeyHmac);
             }
+            validateCurve(webKey);
             String keyId = verificationKey.getKid();
             if (keyId == null || algorithm == null) {
                 delegate = JsonWebKeyHelper.parseConfiguration(webKey.toJSONString()).getKeys().getFirst();
@@ -62,6 +65,12 @@ public class SignatureVerifier implements Verifier {
             }
         } catch (ParseException | JOSEException e) {
             throw new IllegalArgumentException(e);
+        }
+    }
+
+    private static void validateCurve(JWK verificationKey) {
+        if (verificationKey instanceof ECKey ecKey && !ECKey.SUPPORTED_CURVES.contains(ecKey.getCurve())) {
+            throw new IllegalArgumentException("Unsupported EC curve: " + ecKey.getCurve());
         }
     }
 
