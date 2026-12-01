@@ -698,7 +698,10 @@ public class UaaAuthorizationEndpoint extends AbstractEndpoint implements Authen
     }
 
     private String encode(String value) {
-        return UriUtils.encodeQueryParam(value, "UTF-8");
+        // RFC 3986 allows a literal '+' in a query, but RFC 6749 redirect params
+        // are form-urlencoded where '+' means space - so encode '+' as '%2B'
+        // (https://github.com/cloudfoundry/uaa/issues/99)
+        return value == null ? null : UriUtils.encodeQueryParam(value, "UTF-8").replace("+", "%2B");
     }
 
     private String getSuccessfulRedirect(AuthorizationRequest authorizationRequest, String authorizationCode) {
