@@ -36,6 +36,7 @@ import org.cloudfoundry.identity.uaa.resources.SearchResults;
 import org.cloudfoundry.identity.uaa.resources.SearchResultsFactory;
 import org.cloudfoundry.identity.uaa.resources.SimpleAttributeNameMapper;
 import org.cloudfoundry.identity.uaa.security.beans.SecurityContextAccessor;
+import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.util.UaaPagingUtils;
 import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
 import org.cloudfoundry.identity.uaa.zone.InvalidClientSecretException;
@@ -644,8 +645,9 @@ public class ClientAdminEndpoints implements ApplicationEventPublisherAware {
                         details.getClientJwtConfig()
                 ).getClientJwtConfiguration();
             }
-        } catch (InvalidClientException _) {
-            // removed in the meantime: nothing is stored any more
+        } catch (InvalidClientException | NoSuchClientException | InvalidClientDetailsException |
+                 JsonUtils.JsonUtilException _) {
+            // removed in the meantime or unreadable stored configuration: return empty derived fields
         }
         List<String> kids = stored == null || stored.getJwkSet() == null ? List.of() :
                 stored.getJwkSet().getKeys().stream().map(JsonWebKey::getKid).toList();

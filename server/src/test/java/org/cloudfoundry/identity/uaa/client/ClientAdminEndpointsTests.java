@@ -1234,6 +1234,37 @@ class ClientAdminEndpointsTests {
         assertThat(result.getCredentials()).isEmpty();
     }
 
+    @Test
+    void changeClientJwtResponseOfAClientWithMalformedStoredConfigurationHasEmptyLists() {
+        UaaClientDetails stored = new UaaClientDetails(detail);
+        stored.setClientJwtConfig("not-json");
+
+        ClientJwtActionResult result = changeClientJwtOfStoredClient(stored);
+
+        assertThat(result.getKids()).isEmpty();
+        assertThat(result.getJwksUri()).isNull();
+        assertThat(result.getCredentials()).isEmpty();
+    }
+
+    @Test
+    void changeClientJwtResponseWhenClientIsDeletedDuringLookupHasEmptyLists() {
+        when(mockSecurityContextAccessor.getClientId()).thenReturn("bar");
+        when(mockSecurityContextAccessor.isClient()).thenReturn(true);
+        when(mockSecurityContextAccessor.isAdmin()).thenReturn(true);
+        when(clientDetailsService.retrieve(detail.getClientId(), IdentityZoneHolder.get().getId()))
+                .thenReturn(detail)
+                .thenThrow(new NoSuchClientException("Client was deleted"));
+
+        ClientJwtChangeRequest change = new ClientJwtChangeRequest();
+        change.setChangeMode(ClientJwtChangeRequest.ChangeMode.ADD);
+
+        ClientJwtActionResult result = (ClientJwtActionResult) endpoints.changeClientJwt(detail.getClientId(), change);
+
+        assertThat(result.getKids()).isEmpty();
+        assertThat(result.getJwksUri()).isNull();
+        assertThat(result.getCredentials()).isEmpty();
+    }
+
     // The jwks_uri is listed without user information (user:password@), which can hold a password. The rest of the
     // address stays as stored, including the port and an encoded query.
     @ParameterizedTest
