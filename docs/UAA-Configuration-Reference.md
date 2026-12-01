@@ -1083,6 +1083,10 @@ one. Enforcement only takes effect when refresh tokens are revocable/stored (opa
 refresh tokens are always stored; JWT refresh tokens require `jwt.token.revocable` to
 be `true` so UAA can track and delete them).
 
+The limit also holds when several requests issue refresh tokens for the same user and
+client at the same time: after storing its refresh token, each request revokes the oldest
+refresh tokens over the limit.
+
 Per-client overrides are supported: set `refreshTokenUnique` in the client's
 `additionalInformation` map to an integer to override the zone-level policy for that
 specific client.
@@ -1111,7 +1115,15 @@ jwt:
 **Type:** `boolean`
 
 When `true`, a new refresh token is issued each time the current refresh token is used
-to obtain a new access token (refresh token rotation).
+to obtain a new access token (refresh token rotation). A refresh by a client that
+authenticates without a client secret (see [`oauth.client.allowpublic`](#oauthclientallowpublic))
+always rotates the refresh token.
+
+When refresh tokens are stored (opaque refresh tokens, or JWT refresh tokens with
+`jwt.token.revocable` set to `true`), a rotated refresh token can be used once. When
+several requests present it at the same time, one of them gets the new tokens and the
+others get `401` with error `invalid_token`, the same answer as for a refresh token that
+was used before.
 
 [Back to table](#jwt-token-policy)
 
