@@ -53,15 +53,14 @@ class ClientAdminSecurityConfiguration {
                                     AuthenticatedAuthorizationManager.authenticated(),
                                     isAdminOrHasScopes("clients.read")));
 
+                    auth.requestMatchers(HttpMethod.GET, "/oauth/clients/meta", "/oauth/clients/*/meta").fullyAuthenticated();
+
+                    auth.requestMatchers("/oauth/clients/tx/**").access(isAdminOrHasScopes());
+                    auth.requestMatchers(HttpMethod.PUT, "/oauth/clients/restricted/secret", "/oauth/clients/restricted/clientjwt").access(isAdminOrHasScopes("clients.write"));
+
                     auth.requestMatchers("/oauth/clients/*/secret").access(isAdminOrHasScopes("clients.secret"));
 
                     auth.requestMatchers("/oauth/clients/*/clientjwt").access(isAdminOrHasScopes("clients.trust"));
-
-                    auth.requestMatchers(HttpMethod.POST, "/oauth/clients/tx/**").access(isAdminOrHasScopes());
-                    auth.requestMatchers(HttpMethod.PUT, "/oauth/clients/tx/**").access(isAdminOrHasScopes());
-                    auth.requestMatchers(HttpMethod.DELETE, "/oauth/clients/tx/**").access(isAdminOrHasScopes());
-
-                    auth.requestMatchers(HttpMethod.GET, "/oauth/clients/meta", "/oauth/clients/*/meta").fullyAuthenticated();
 
                     auth.requestMatchers(HttpMethod.GET, "/oauth/clients/**").access(isAdminOrHasScopes("clients.read"));
 
