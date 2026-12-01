@@ -13,6 +13,7 @@
  *******************************************************************************/
 package org.cloudfoundry.identity.uaa.mock.providers;
 
+import com.nimbusds.jwt.JWTParser;
 import tools.jackson.core.type.TypeReference;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
@@ -22,6 +23,7 @@ import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.impl.config.IdentityProviderBootstrap;
 import org.cloudfoundry.identity.uaa.login.Prompt;
 import org.cloudfoundry.identity.uaa.mock.util.MockMvcUtils;
+import org.cloudfoundry.identity.uaa.oauth.beans.ApplicationContextProvider;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
 import org.cloudfoundry.identity.uaa.provider.AbstractExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.AbstractIdentityProviderDefinition;
@@ -50,18 +52,30 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestTemplate;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -72,17 +86,21 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.LDAP;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.USER_NAME_ATTRIBUTE_NAME;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // TODO: Check to see if the helper methods can be moved to MockMvcUtils
@@ -982,6 +1000,98 @@ class IdentityProviderEndpointsMockMvcTests {
         putProvider(update, status().isOk());
 
         assertThat(storedPrivateKey(created)).isEqualTo("-----BEGIN PRIVATE KEY-----new-key-----END PRIVATE KEY-----");
+    }
+
+    // A reference in key, cert, alg or kid to a property that does not end with the option name or does not start with
+    // jwt.client. or global.jwk., and a reference for sub, iss or aud, is rejected when the provider is saved.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void create_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthentication), status().isUnprocessableEntity());
+    }
+
+    // The same rule applies when an existing provider is updated.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void update_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+        IdentityProvider<OIDCIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthentication);
+        update.setId(created.getId());
+        update.setOriginKey(created.getOriginKey());
+
+        putProvider(update, status().isUnprocessableEntity());
+    }
+
+    // The documented references for the key material (with and without a default) and a literal key are still
+    // accepted.
+    @ParameterizedTest
+    @ValueSource(strings = {"${jwt.client.key}", "${global.jwk.oidc-trust.key}", "${jwt.client.key:fallback}", PRIVATE_KEY_MARKER})
+    void create_with_an_allowed_jwt_client_authentication_key_is_accepted(String key) throws Exception {
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(key)), status().isCreated());
+    }
+
+    // A provider that was stored before references were limited can still have a reference in sub. A login through it
+    // uses the default subject, the relying party id, in the client assertion that UAA sends to the token url of the
+    // provider. The provider is stored directly, without the check on save. End to end, with the patterns of
+    // LoginMockMvcTests (login_hint redirect, then the callback with the state of the session) and
+    // ExternalOAuthAuthenticationManagerIT (MockRestServiceServer on the rest template that calls the token url).
+    @Test
+    void login_through_a_stored_provider_with_a_reference_in_sub_uses_the_default_subject(
+            @Autowired @Qualifier("nonTrustingRestTemplate") RestTemplate nonTrustingRestTemplate) throws Exception {
+        MapPropertySource testProperties = new MapPropertySource("jwt-client-test-properties", Map.of("jwt.client.sub", "value-from-the-environment"));
+        ConfigurableEnvironment environment = (ConfigurableEnvironment) ApplicationContextProvider.getApplicationContext().getEnvironment();
+        ClientHttpRequestFactory originalRequestFactory = nonTrustingRestTemplate.getRequestFactory();
+        IdentityProvider<OIDCIdentityProviderDefinition> provider = oidcProviderWithJwtClientAuthentication(Map.of("sub", "${jwt.client.sub}"));
+        environment.getPropertySources().addFirst(testProperties);
+        try {
+            MockRestServiceServer externalProvider = MockRestServiceServer.createServer(nonTrustingRestTemplate);
+            AtomicReference<String> tokenRequestBody = new AtomicReference<>();
+            externalProvider.expect(requestTo("http://oidc10.uaa.com/oauth/token"))
+                    .andExpect(request -> tokenRequestBody.set(((MockClientHttpRequest) request).getBodyAsString()))
+                    .andRespond(withStatus(HttpStatus.OK).contentType(APPLICATION_JSON).body("{}"));
+
+            provider.getConfig().setSkipSslValidation(false);
+            provider.getConfig().setTokenKeyUrl(null);
+            provider.getConfig().setTokenKey("verification-key");
+            identityProviderProvisioning.create(provider, IdentityZone.getUaaZoneId());
+
+            MvcResult login = mockMvc.perform(get("/login")
+                            .param("login_hint", "{\"origin\":\"" + provider.getOriginKey() + "\"}")
+                            .accept(MediaType.TEXT_HTML))
+                    .andExpect(status().isFound())
+                    .andReturn();
+            String state = UriComponentsBuilder.fromUriString(login.getResponse().getHeader("Location"))
+                    .build().getQueryParams().getFirst("state");
+            // The token response of the provider carries no token, so the login ends on the error page. What this test
+            // checks is the request that UAA sent to the token url.
+            mockMvc.perform(get("/login/callback/" + provider.getOriginKey())
+                            .param("code", "some-code")
+                            .param("state", state)
+                            .session((MockHttpSession) login.getRequest().getSession(false)))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("/oauth_error"));
+
+            assertThat(tokenRequestBody.get()).as("request received by the token url").isNotNull();
+            String clientAssertion = UriComponentsBuilder.newInstance().query(tokenRequestBody.get()).build()
+                    .getQueryParams().getFirst("client_assertion");
+            assertThat(clientAssertion).isNotNull();
+            assertThat(JWTParser.parse(clientAssertion).getJWTClaimsSet().getSubject()).isEqualTo("identity");
+        } finally {
+            environment.getPropertySources().remove(testProperties.getName());
+            nonTrustingRestTemplate.setRequestFactory(originalRequestFactory);
+            webApplicationContext.getBean(JdbcIdentityProviderProvisioning.class).deleteByOrigin(provider.getOriginKey(), IdentityZone.getUaaZoneId());
+        }
     }
 
     private void addScopeToIdentityClient(String scope) {

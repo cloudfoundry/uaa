@@ -1471,7 +1471,7 @@ class IdentityProviderEndpointsTest {
     @Test
     void retrieve_oidc_provider_by_id_redacts_a_key_reference_with_a_default_value() {
         Map<String, String> withDefault = jwtClientAuthenticationWithInlineKey();
-        withDefault.put("key", "${unused.key:c2VjcmV0LWtleQ==}");
+        withDefault.put("key", "${jwt.client.key:c2VjcmV0LWtleQ==}");
         when(mockIdentityProviderProvisioning.retrieve(anyString(), anyString()))
                 .thenReturn(getOidcProviderWithJwtClientAuthentication(withDefault));
 
