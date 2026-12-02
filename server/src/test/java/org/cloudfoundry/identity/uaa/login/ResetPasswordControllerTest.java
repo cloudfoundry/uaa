@@ -304,14 +304,17 @@ class ResetPasswordControllerTest extends TestClassNullifier {
     }
 
     @Test
-    void testResetPasswordPageDuplicate() throws Exception {
+    void resetPasswordPageKeepsTheSameCodeOnRepeatedVisits() throws Exception {
         ExpiringCode code = codeStore.generateCode("{\"user_id\" : \"some-user-id\"}", new Timestamp(System.currentTimeMillis() + 1000000), FORGOT_PASSWORD_INTENT_PREFIX + "some-user-id", IdentityZoneHolder.get().getId());
         mockMvc.perform(get("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
             .andExpect(status().isOk())
-            .andExpect(view().name("reset_password"));
+            .andExpect(header().string("Referrer-Policy", "no-referrer"))
+            .andExpect(view().name("reset_password"))
+            .andExpect(model().attribute("code", code.getCode()));
         mockMvc.perform(get("/reset_password").param("email", "user@example.com").param("code", code.getCode()))
-            .andExpect(status().isUnprocessableEntity())
-            .andExpect(view().name("forgot_password"));
+            .andExpect(status().isOk())
+            .andExpect(view().name("reset_password"))
+            .andExpect(model().attribute("code", code.getCode()));
     }
 
     @Test

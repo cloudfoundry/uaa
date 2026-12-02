@@ -20,11 +20,14 @@ import org.cloudfoundry.identity.uaa.codestore.InMemoryExpiringCodeStore;
 import org.cloudfoundry.identity.uaa.error.UaaException;
 import org.cloudfoundry.identity.uaa.scim.ScimUser;
 import org.cloudfoundry.identity.uaa.scim.exception.InvalidPasswordException;
+import org.cloudfoundry.identity.uaa.util.TimeService;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -38,6 +41,9 @@ import org.springframework.util.StringUtils;
 import javax.servlet.FilterChain;
 import javax.servlet.http.HttpServletResponse;
 import java.sql.Timestamp;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -176,6 +182,38 @@ class ResetPasswordAuthenticationFilterTest {
         when(service.resetPassword(any(ExpiringCode.class), anyString())).thenThrow(failed);
         error_during_password_reset(failed.getClass());
         verify(service, times(1)).resetPassword(any(ExpiringCode.class), eq(password));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedSubmissionWithCodeExpiringDuringValidationReportsInvalidCode(boolean mismatchedConfirmation) throws Exception {
+        AtomicLong now = new AtomicLong(System.currentTimeMillis());
+        TimeService clock = new TimeService() {
+            @Override
+            public long getCurrentTimeMillis() {
+                return now.get();
+            }
+        };
+        var store = new InMemoryExpiringCodeStore(clock) {
+            @Override
+            public ExpiringCode retrieveCode(String code, String zoneId) {
+                ExpiringCode retrieved = super.retrieveCode(code, zoneId);
+                now.addAndGet(60_000);
+                return retrieved;
+            }
+        };
+        ExpiringCode code = store.generateCode("{}", new Timestamp(now.get() + 30_000),
+                "forgot_password_for_id:id", IdentityZoneHolder.get().getId());
+        request.setParameter("code", code.getCode());
+        if (mismatchedConfirmation) {
+            request.setParameter("password_confirmation", "different");
+        }
+        when(service.resetPassword(any(ExpiringCode.class), anyString()))
+                .thenThrow(new InvalidPasswordException("failed", HttpStatus.BAD_REQUEST));
+
+        filter = new ResetPasswordAuthenticationFilter(service, authenticationSuccessHandler, entryPoint, store);
+        error_during_password_reset(InvalidCodeException.class);
+        assertThat(request.getAttribute("code")).isNull();
     }
 
     @Test

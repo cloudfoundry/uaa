@@ -33,6 +33,7 @@ import org.springframework.security.web.PortResolverImpl;
 import org.springframework.security.web.savedrequest.DefaultSavedRequest;
 import org.springframework.security.web.savedrequest.SavedRequest;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.context.WebApplicationContext;
 
@@ -389,6 +390,28 @@ public class ResetPasswordControllerMockMvcTests {
         uaaProvider = webApplicationContext.getBean(JdbcIdentityProviderProvisioning.class).retrieveByOrigin(UAA, IdentityZone.getUaaZoneId());
         uaaProvider.setConfig(currentDefinition);
         webApplicationContext.getBean(JdbcIdentityProviderProvisioning.class).update(uaaProvider, uaaProvider.getIdentityZoneId());
+    }
+
+    @Test
+    void rejectedPasswordSubmissionKeepsTheOriginalExpiration() throws Exception {
+        String zoneId = IdentityZoneHolder.getCurrentZoneId();
+        ScimUser user = webApplicationContext.getBean(ScimUserProvisioning.class)
+                .query("username eq \"marissa\"", zoneId).get(0);
+        PasswordChange change = new PasswordChange(user.getId(), user.getUserName(), user.getPasswordLastModified(), "", "");
+        Timestamp expiresAt = new Timestamp(System.currentTimeMillis() + 60_000);
+        ExpiringCode code = codeStore.generateCode(
+                JsonUtils.writeValueAsString(change), expiresAt, FORGOT_PASSWORD_INTENT_PREFIX + user.getId(), zoneId);
+
+        MvcResult result = mockMvc.perform(createChangePasswordRequest(user, code, true, "newPassword", "differentPassword"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(forwardedUrl("/reset_password"))
+                .andReturn();
+
+        String retryCode = (String) result.getRequest().getAttribute("code");
+        org.assertj.core.api.Assertions.assertThat(retryCode).isNotBlank().isNotEqualTo(code.getCode());
+        org.assertj.core.api.Assertions.assertThat(codeStore.peekCode(code.getCode(), zoneId)).isNull();
+        org.assertj.core.api.Assertions.assertThat(codeStore.peekCode(retryCode, zoneId)).isNotNull()
+                .extracting(ExpiringCode::getExpiresAt).isEqualTo(expiresAt);
     }
 
     @Test

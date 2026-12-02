@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.securityContext;
 import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.authenticated;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -217,6 +218,50 @@ class AccountsControllerMockMvcTests {
         mockMvc.perform(get("/create_account")
                 .with(new SetServerNameRequestPostProcessor(subdomain + ".localhost")))
                 .andExpect(content().string(not(containsString("background-image: url(/resources/oss/images/product-logo.png);"))));
+    }
+
+    @Test
+    void registrationShowsTheSameConfirmationForAvailableAndOccupiedAddresses() throws Exception {
+        createVerifiedAccount(userEmail);
+        String availableEmail = generator.generate() + "@example.com";
+
+        for (String email : new String[] {availableEmail, userEmail}) {
+            mockMvc.perform(post("/create_account.do")
+                            .with(cookieCsrf())
+                            .param("email", email)
+                            .param("password", USER_PASSWORD)
+                            .param("password_confirmation", USER_PASSWORD))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("accounts/email_sent"));
+        }
+    }
+
+    @Test
+    void emailChangeShowsTheSameConfirmationForAvailableAndOccupiedAddresses() throws Exception {
+        createVerifiedAccount(userEmail);
+        String occupiedEmail = generator.generate() + "@example.com";
+        createVerifiedAccount(occupiedEmail);
+        String availableEmail = generator.generate() + "@example.com";
+        SecurityContext securityContext = MockMvcUtils.getUaaSecurityContext(
+                userEmail, webApplicationContext, IdentityZoneHolder.getCurrentZoneId());
+
+        for (String email : new String[] {availableEmail, occupiedEmail}) {
+            mockMvc.perform(post("/change_email.do")
+                            .with(securityContext(securityContext))
+                            .with(cookieCsrf())
+                            .param("newEmail", email)
+                            .param("client_id", ""))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("email_sent?code=email_change"));
+        }
+    }
+
+    private void createVerifiedAccount(String email) {
+        ScimUser user = new ScimUser(null, email, "Test", "User");
+        user.setPrimaryEmail(email);
+        user.setVerified(true);
+        webApplicationContext.getBean(JdbcScimUserProvisioning.class)
+                .createUser(user, USER_PASSWORD, IdentityZoneHolder.getCurrentZoneId());
     }
 
     @Test
