@@ -223,16 +223,26 @@ public class ResetPasswordIT {
     }
 
     @Test
-    public void codesCanOnlyBeUsedOnce() {
-        // Go to Forgot Password page
+    public void resetLinkCanBeReopenedUntilPasswordIsChanged() {
         beginPasswordReset(username);
         String link = getPasswordResetLink(email);
         webDriver.get(link);
+        String originalCode = webDriver.findElement(By.name("code")).getDomProperty("value");
 
-        // Attempt to use same code again
         webDriver.get(link);
+        org.assertj.core.api.Assertions.assertThat(webDriver.findElement(By.name("code")).getDomProperty("value"))
+                .isNotBlank()
+                .isEqualTo(originalCode);
 
-        assertThat(webDriver.findElement(By.cssSelector(".error-message")).getText(), containsString("Sorry, your reset password link is no longer valid. You can request another one below."));
+        webDriver.findElement(By.name("password")).sendKeys("newsecr3T");
+        webDriver.findElement(By.name("password_confirmation")).sendKeys("newsecr3T");
+        webDriver.clickAndWait(By.xpath("//input[@value='Create new password']"));
+        org.assertj.core.api.Assertions.assertThat(webDriver.getCurrentUrl())
+                .isEqualTo(baseUrl + "/login?success=password_reset");
+
+        webDriver.get(link);
+        org.assertj.core.api.Assertions.assertThat(webDriver.findElement(By.cssSelector(".error-message")).getText())
+                .contains("Sorry, your reset password link is no longer valid. You can request another one below.");
     }
 
     @Test
