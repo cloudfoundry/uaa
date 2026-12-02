@@ -1751,9 +1751,10 @@ class TokenEndpointDocs extends AbstractTokenMockMvcTests {
         Snippet requestHeaders = requestHeaders(
                 headerWithName("Authorization").description(
                         "Bearer token with one of: " +
-                                "`uaa.admin` scope OR " +
                                 "`tokens.revoke` scope OR " +
-                                "the token ID to be revoked"
+                                "a token of the user the token to be revoked was issued to OR " +
+                                "a token of a client that authenticated without a user, " +
+                                "for a token issued to that client"
                 ),
                 IDENTITY_ZONE_ID_HEADER,
                 IDENTITY_ZONE_SUBDOMAIN_HEADER
