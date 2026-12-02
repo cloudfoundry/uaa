@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.util.Collections.singleton;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -205,7 +206,12 @@ class RefreshRotationTest {
     void setUp() throws Exception {
         tokenSupport = new TokenTestSupport(null, null);
         when(tokenSupport.timeService.getCurrentDate()).thenCallRealMethod();
-        when(tokenSupport.timeService.getCurrentTimeMillis()).thenCallRealMethod();
+        // The session limit revokes the oldest session by issuedAt. Sessions that start within the same
+        // millisecond would tie, and the order of the token store would decide. Every reading of the clock
+        // is therefore later than the one before.
+        AtomicLong lastReading = new AtomicLong();
+        when(tokenSupport.timeService.getCurrentTimeMillis()).thenAnswer(invocation ->
+                lastReading.updateAndGet(last -> Math.max(last + 1, System.currentTimeMillis())));
         Set<String> thousandScopes = new HashSet<>();
         for (int i = 0; i < 1000; i++) {
             thousandScopes.add(String.valueOf(i));
