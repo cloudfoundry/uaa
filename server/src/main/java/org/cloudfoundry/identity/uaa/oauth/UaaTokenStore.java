@@ -39,7 +39,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidGrantException;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
-import org.cloudfoundry.identity.uaa.oauth.common.util.SerializationUtils;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
@@ -55,7 +54,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.Semaphore;
 
 @Component("authorizationCodeServices")
@@ -77,9 +75,11 @@ public class UaaTokenStore implements AuthorizationCodeServices {
 
     protected static Logger logger = LoggerFactory.getLogger(UaaTokenStore.class);
 
-    private static final String SQL_SELECT_STATEMENT = "select code, user_id, client_id, expiresat, created, authentication from oauth_code where code = ?";
+    // A code is redeemed in the zone that issued it. Rows without expiresat are codes of the old store: they are not
+    // redeemed, and SQL_CLEAN_STATEMENT removes them.
+    private static final String SQL_SELECT_STATEMENT = "select code, user_id, client_id, expiresat, authentication from oauth_code where code = ? and identity_zone_id = ? and expiresat > 0";
     private static final String SQL_INSERT_STATEMENT = "insert into oauth_code (code, user_id, client_id, expiresat, authentication, identity_zone_id) values (?, ?, ?, ?, ?, ?)";
-    private static final String SQL_DELETE_STATEMENT = "delete from oauth_code where code = ?";
+    private static final String SQL_DELETE_STATEMENT = "delete from oauth_code where code = ? and identity_zone_id = ?";
     private static final String SQL_EXPIRE_STATEMENT = "delete from oauth_code where expiresat > 0 AND expiresat < ?";
     private static final String SQL_CLEAN_STATEMENT = "delete from oauth_code where created < ? and expiresat = 0";
 
@@ -140,10 +140,11 @@ public class UaaTokenStore implements AuthorizationCodeServices {
     public OAuth2Authentication consumeAuthorizationCode(String code) throws InvalidGrantException {
         performExpirationCleanIfEnoughTimeHasElapsed();
         JdbcTemplate template = new JdbcTemplate(dataSource);
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
         try {
-            TokenCode tokenCode = (TokenCode) template.queryForObject(SQL_SELECT_STATEMENT, rowMapper, code);
+            TokenCode tokenCode = (TokenCode) template.queryForObject(SQL_SELECT_STATEMENT, rowMapper, code, zoneId);
             if (tokenCode != null) {
-                int deletedRows = template.update(SQL_DELETE_STATEMENT, code);
+                int deletedRows = template.update(SQL_DELETE_STATEMENT, code, zoneId);
                 if (deletedRows != 1) {
                     throw new InvalidGrantException("Invalid authorization code: " + code);
                 }
@@ -270,23 +271,14 @@ public class UaaTokenStore implements AuthorizationCodeServices {
             String userid = rs.getString(pos++);
             String clientId = rs.getString(pos++);
             long expiresat = rs.getLong(pos++);
-            Instant created = rs.getTimestamp(pos++).toInstant();
             byte[] authentication = rs.getBytes(pos++);
 
-            if (expiresat == 0) {
-                return new LegacyTokenCode(code, userid, created, clientId, authentication);
-            } else {
-                return new NewTokenCode(code, userid, Instant.ofEpochMilli(expiresat), clientId, authentication);
-            }
+            return new NewTokenCode(code, userid, Instant.ofEpochMilli(expiresat), clientId, authentication);
         }
     }
 
-    public TokenCode createTokenCodeForTesting(String code, String userId, String clientId, Optional<Instant> expiresAt, Instant created, byte[] authentication) {
-        if (expiresAt.isPresent()) {
-            return new NewTokenCode(code, userId, expiresAt.get(), clientId, authentication);
-        } else {
-            return new LegacyTokenCode(code, userId, created, clientId, authentication);
-        }
+    public TokenCode createTokenCodeForTesting(String code, String userId, String clientId, Instant expiresAt, byte[] authentication) {
+        return new NewTokenCode(code, userId, expiresAt, clientId, authentication);
     }
 
     protected abstract class TokenCode {
@@ -356,32 +348,4 @@ public class UaaTokenStore implements AuthorizationCodeServices {
         }
     }
 
-    protected  class LegacyTokenCode extends TokenCode {
-        private final Instant created;
-
-        public LegacyTokenCode(String code, String userId, Instant created, String clientId, byte[] authentication) {
-            super(code, userId, clientId, authentication);
-            this.created = created;
-        }
-
-        @Override
-        boolean isExpired() {
-            return timeService.getCurrentInstant().minus(getExpirationTime()).isAfter(created);
-        }
-
-        @Override
-        public String toString() {
-            return "TokenCode{" +
-                    ", code='" + getCode() + '\'' +
-                    ", userId='" + getUserId() + '\'' +
-                    ", clientId='" + getClientId() + '\'' +
-                    ", created=" + created +
-                    '}';
-        }
-
-        @Override
-        public OAuth2Authentication deserialize() {
-            return SerializationUtils.deserialize(getAuthentication());
-        }
-    }
 }

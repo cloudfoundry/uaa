@@ -331,16 +331,7 @@ class UaaTokenStoreTests {
 
     @Test
     void expiresAtOnCode() {
-        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.of(Instant.now().minusSeconds(1)), Instant.now(), new byte[0]);
-        assertThat(code.isExpired()).isTrue();
-    }
-
-    @Test
-    void expiresAtOnCreated() {
-        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.empty(), Instant.now(), new byte[0]);
-        assertThat(code.isExpired()).isFalse();
-
-        code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.empty(), Instant.now().minusMillis(2 * store.getExpirationTime().toMillis()), new byte[0]);
+        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Instant.now().minusSeconds(1), new byte[0]);
         assertThat(code.isExpired()).isTrue();
     }
 
