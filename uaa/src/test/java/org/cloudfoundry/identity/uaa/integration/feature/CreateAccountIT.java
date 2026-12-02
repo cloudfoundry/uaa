@@ -100,7 +100,7 @@ public class CreateAccountIT {
         assertThat(body, containsString("Activate your account"));
 
         assertEquals("Create your account", webDriver.findElement(By.tagName("h1")).getText());
-        assertEquals("Please check email for an activation link.", webDriver.findElement(By.cssSelector(".instructions-sent")).getText());
+        assertEquals("Please check your email for instructions.", webDriver.findElement(By.cssSelector(".instructions-sent")).getText());
 
         String link = testClient.extractLink(body);
         assertFalse(isEmpty(link));
@@ -139,7 +139,7 @@ public class CreateAccountIT {
         assertEquals(userEmail, message.getHeaderValue("To"));
         assertThat(message.getBody(), containsString("Activate your account"));
 
-        assertEquals("Please check email for an activation link.", webDriver.findElement(By.cssSelector(".instructions-sent")).getText());
+        assertEquals("Please check your email for instructions.", webDriver.findElement(By.cssSelector(".instructions-sent")).getText());
 
         String link = testClient.extractLink(message.getBody());
         assertFalse(isEmpty(link));

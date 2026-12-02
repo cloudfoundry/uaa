@@ -20,7 +20,6 @@ import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.MergedZoneBrandingInformation;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
-import org.springframework.http.HttpStatus;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
@@ -76,10 +75,15 @@ public class EmailAccountCreationService implements AccountCreationService {
         } catch (ScimResourceAlreadyExistsException e) {
             List<ScimUser> users = scimUserProvisioning.retrieveByUsernameAndOriginAndZone(email, OriginKeys.UAA, identityZoneManager.getCurrentIdentityZoneId());
             if (users.size() > 0) {
-                if (users.get(0).isVerified()) {
-                    throw new UaaException("User already active.", HttpStatus.CONFLICT.value());
+                ScimUser existingUser = users.get(0);
+                if (existingUser.isVerified()) {
+                    String recipient = existingUser.getPrimaryEmail();
+                    if (StringUtils.hasText(recipient)) {
+                        messageService.sendMessage(recipient, MessageType.CREATE_ACCOUNT_CONFIRMATION,
+                                "You already have an account", getAccountExistsEmailHtml(email));
+                    }
                 } else {
-                    generateAndSendCode(email, clientId, subject, users.get(0).getId(), redirectUri, identityZoneManager.getCurrentIdentityZone());
+                    generateAndSendCode(email, clientId, subject, existingUser.getId(), redirectUri, identityZoneManager.getCurrentIdentityZone());
                 }
             }
         }
@@ -179,6 +183,17 @@ public class EmailAccountCreationService implements AccountCreationService {
         } else {
             return "Activate your account";
         }
+    }
+
+    private String getAccountExistsEmailHtml(String email) {
+        IdentityZone zone = identityZoneManager.getCurrentIdentityZone();
+        String companyName = MergedZoneBrandingInformation.resolveBranding().getCompanyName();
+        Context context = new Context();
+        context.setVariable("serviceName", zone.isUaa()
+                ? (StringUtils.hasText(companyName) ? companyName : "Cloud Foundry")
+                : zone.getName());
+        context.setVariable("email", email);
+        return templateEngine.process("account_exists", context);
     }
 
     private String getEmailHtml(String code, String email, IdentityZone currentIdentityZone) {

@@ -5,7 +5,6 @@ import org.cloudfoundry.identity.uaa.account.EmailAccountCreationService;
 import org.cloudfoundry.identity.uaa.codestore.ExpiringCode;
 import org.cloudfoundry.identity.uaa.codestore.ExpiringCodeStore;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
-import org.cloudfoundry.identity.uaa.error.UaaException;
 import org.cloudfoundry.identity.uaa.message.MessageService;
 import org.cloudfoundry.identity.uaa.message.MessageType;
 import org.cloudfoundry.identity.uaa.scim.ScimUser;
@@ -183,9 +182,11 @@ class EmailAccountCreationServiceTests {
     }
 
     @Test
-    void beginActivationWithExistingUser() {
+    void beginActivationNotifiesVerifiedAccountOwner() {
         setUpForSuccess(null);
+        when(mockIdentityZoneManager.getCurrentIdentityZone()).thenReturn(IdentityZone.getUaa());
         user.setVerified(true);
+        user.setPrimaryEmail("owner@example.com");
         when(mockScimUserProvisioning.retrieveByUsernameAndOriginAndZone(
                 eq("user@example.com"),
                 eq(OriginKeys.UAA),
@@ -193,8 +194,11 @@ class EmailAccountCreationServiceTests {
         ).thenReturn(Collections.singletonList(user));
         when(mockScimUserProvisioning.createUser(any(ScimUser.class), anyString(), eq(currentIdentityZoneId))).thenThrow(new ScimResourceAlreadyExistsException("duplicate"));
 
-        assertThrows(UaaException.class,
-                () -> emailAccountCreationService.beginActivation("user@example.com", "password", "login", null));
+        emailAccountCreationService.beginActivation("user@example.com", "password", "login", null);
+
+        verify(mockMessageService).sendMessage(eq("owner@example.com"), eq(MessageType.CREATE_ACCOUNT_CONFIRMATION),
+                eq("You already have an account"), contains("already has an account"));
+        verifyNoInteractions(mockCodeStore);
     }
 
     @Test

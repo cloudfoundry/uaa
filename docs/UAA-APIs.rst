@@ -1968,6 +1968,18 @@ See `SCIM - Changing Password <http://www.simplecloud.info/specs/draft-scim-api-
 
 .. note:: SCIM specifies that a password change is a PATCH, but since this isn't supported by many clients, we have used PUT.  SCIM offers the option to use POST with a header override - if clients want to send `X-HTTP-Method-Override` they can ask us to add support for that.
 
+Self-service account forms
+--------------------------
+
+Registration and email-change requests show the same confirmation for available
+and occupied addresses. For a verified registration conflict or an email-change
+conflict, UAA sends account instructions to the registered email address.
+
+Opening a password-reset link leaves its expiration time unchanged. A rejected
+password submission can issue a replacement code with the same expiration time.
+A successful password reset consumes the code, and requesting a new reset
+invalidates earlier codes for that user.
+
 Reset Password Flow:
 ----------------------
 1. Retrieve verification ``code`` from ``/password_resets`` endpoint.

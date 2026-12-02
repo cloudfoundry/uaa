@@ -44,7 +44,6 @@ import java.util.Map;
 
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.Mockito.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -123,24 +122,6 @@ class ChangeEmailControllerTest {
                 .andExpect(redirectedUrl("email_sent?code=email_change"));
 
         verify(changeEmailService).beginEmailChange("user-id-001", "bob", "new@example.com", "app", "http://redirect.uri");
-    }
-
-    @Test
-    void testChangeEmailWithUsernameConflict() throws Exception {
-        setupSecurityContext();
-
-        doThrow(new UaaException("username already exists", 409)).when(changeEmailService).beginEmailChange("user-id-001", "bob", "new@example.com", "", null);
-
-        MockHttpServletRequestBuilder post = post("/change_email.do")
-                .contentType(APPLICATION_FORM_URLENCODED)
-                .param("newEmail", "new@example.com")
-                .param("client_id", "");
-
-        mockMvc.perform(post)
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(view().name("change_email"))
-                .andExpect(model().attribute("error_message_code", "username_exists"))
-                .andExpect(model().attribute("email", "user@example.com"));
     }
 
     @Test

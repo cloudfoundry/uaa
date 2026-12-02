@@ -14,6 +14,7 @@ import org.cloudfoundry.identity.uaa.util.UaaUrlUtils;
 import org.cloudfoundry.identity.uaa.provider.NoSuchClientException;
 import org.cloudfoundry.identity.uaa.zone.MergedZoneBrandingInformation;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
+import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.springframework.util.StringUtils;
@@ -59,10 +60,13 @@ public class EmailChangeEmailService implements ChangeEmailService {
                 OriginKeys.UAA,
                 identityZoneManager.getCurrentIdentityZoneId());
 
-        if (user.getUserName().equals(user.getPrimaryEmail())) {
-            if (!results.isEmpty()) {
-                throw new UaaException("Conflict", 409);
+        if (user.getUserName().equals(user.getPrimaryEmail()) && !results.isEmpty()) {
+            String recipient = results.get(0).getPrimaryEmail();
+            if (StringUtils.hasText(recipient)) {
+                messageService.sendMessage(recipient, MessageType.CHANGE_EMAIL,
+                        "You already have an account", getAccountExistsEmailHtml(newEmail));
             }
+            return;
         }
 
         String code = generateExpiringCode(userId, newEmail, clientId, redirectUri);
@@ -139,6 +143,17 @@ public class EmailChangeEmailService implements ChangeEmailService {
         } else {
             return identityZoneManager.getCurrentIdentityZone().getName() + " Email change verification";
         }
+    }
+
+    private String getAccountExistsEmailHtml(String email) {
+        IdentityZone zone = identityZoneManager.getCurrentIdentityZone();
+        String companyName = MergedZoneBrandingInformation.resolveBranding().getCompanyName();
+        Context context = new Context();
+        context.setVariable("serviceName", zone.isUaa()
+                ? (StringUtils.hasText(companyName) ? companyName : "Cloud Foundry")
+                : zone.getName());
+        context.setVariable("email", email);
+        return templateEngine.process("account_exists", context);
     }
 
     private String getEmailChangeEmailHtml(String email, String newEmail, String code) {

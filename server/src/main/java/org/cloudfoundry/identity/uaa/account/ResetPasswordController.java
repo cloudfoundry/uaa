@@ -32,7 +32,6 @@ import org.thymeleaf.context.Context;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
-import java.sql.Timestamp;
 import java.util.Map;
 
 import static org.cloudfoundry.identity.uaa.account.UaaResetPasswordService.FORGOT_PASSWORD_INTENT_PREFIX;
@@ -172,15 +171,15 @@ public class ResetPasswordController {
                                     HttpServletResponse response,
                                     @RequestParam("code") String code) {
 
-        ExpiringCode expiringCode = checkIfUserExists(codeStore.retrieveCode(code, IdentityZoneHolder.get().getId()));
+        response.setHeader("Referrer-Policy", "no-referrer");
+        ExpiringCode expiringCode = checkIfUserExists(codeStore.peekCode(code, IdentityZoneHolder.get().getId()));
         if (expiringCode == null) {
             return handleUnprocessableEntity(model, response, "message_code", "bad_code");
         } else {
             PasswordChange passwordChange = JsonUtils.readValue(expiringCode.getData(), PasswordChange.class);
             String userId = passwordChange.getUserId();
             UaaUser uaaUser = userDatabase.retrieveUserById(userId);
-            String newCode = codeStore.generateCode(expiringCode.getData(), new Timestamp(System.currentTimeMillis() + (10 * 60 * 1000)), expiringCode.getIntent(), IdentityZoneHolder.get().getId()).getCode();
-            model.addAttribute("code", newCode);
+            model.addAttribute("code", expiringCode.getCode());
             model.addAttribute("email", uaaUser.getEmail());
             model.addAttribute("username", uaaUser.getUsername());
             return "reset_password";

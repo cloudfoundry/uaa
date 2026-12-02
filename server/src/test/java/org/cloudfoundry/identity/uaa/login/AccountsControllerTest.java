@@ -3,7 +3,6 @@ package org.cloudfoundry.identity.uaa.login;
 import org.cloudfoundry.identity.uaa.account.AccountCreationService;
 import org.cloudfoundry.identity.uaa.account.AccountsController;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
-import org.cloudfoundry.identity.uaa.error.UaaException;
 import org.cloudfoundry.identity.uaa.home.BuildInfo;
 import org.cloudfoundry.identity.uaa.provider.IdentityProvider;
 import org.cloudfoundry.identity.uaa.provider.IdentityProviderProvisioning;
@@ -135,24 +134,6 @@ class AccountsControllerTest {
             .andExpect(model().attribute("error_message_code", "other_idp"));
 
         Mockito.verify(accountCreationService, times(0)).beginActivation("user1@example.com", "password", "app", "http://example.com/redirect");
-    }
-
-    @Test
-    void sendActivationEmailWithUserNameConflict() throws Exception {
-        doThrow(new UaaException("username already exists", 409)).when(accountCreationService).beginActivation("user1@example.com", "password", "app", null);
-
-        MockHttpServletRequestBuilder post = post("/create_account.do")
-            .param("email", "user1@example.com")
-            .param("password", "password")
-            .param("password_confirmation", "password")
-            .param("client_id", "app");
-
-        mockMvc.perform(post)
-            .andExpect(status().isUnprocessableEntity())
-            .andExpect(view().name("accounts/new_activation_email"))
-            .andExpect(model().attribute("error_message_code", "username_exists"));
-
-        Mockito.verify(accountCreationService).beginActivation("user1@example.com", "password", "app", null);
     }
 
     @Test

@@ -4,6 +4,7 @@ import org.apache.commons.lang3.RandomStringUtils;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.codestore.ExpiringCode;
 import org.cloudfoundry.identity.uaa.codestore.ExpiringCodeStore;
+import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.error.UaaException;
 import org.cloudfoundry.identity.uaa.login.ThymeleafAdditional;
 import org.cloudfoundry.identity.uaa.login.ThymeleafConfig;
@@ -44,6 +45,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(SpringExtension.class)
@@ -133,18 +135,20 @@ class EmailChangeEmailServiceTest {
     }
 
     @Test
-    void beginEmailChangeWithUsernameConflict() {
+    void beginEmailChangeNotifiesExistingAccountOwner() {
         ScimUser user = new ScimUser("user-001", "user@example.com", "test-name", "test-name");
         user.setPrimaryEmail("user@example.com");
-        when(mockScimUserProvisioning.retrieve(anyString(), anyString())).thenReturn(user);
-        when(mockScimUserProvisioning.retrieveByUsernameAndOriginAndZone(
-                anyString(),
-                anyString(),
-                eq(zoneId))
-        ).thenReturn(Collections.singletonList(new ScimUser()));
+        ScimUser existingUser = new ScimUser("user-002", "new@example.com", "Test", "User");
+        existingUser.setPrimaryEmail("owner@example.com");
+        when(mockScimUserProvisioning.retrieve("user-001", zoneId)).thenReturn(user);
+        when(mockScimUserProvisioning.retrieveByUsernameAndOriginAndZone("new@example.com", OriginKeys.UAA, zoneId))
+                .thenReturn(Collections.singletonList(existingUser));
 
-        Assertions.assertThrows(UaaException.class,
-                () -> emailChangeEmailService.beginEmailChange("user-001", "user@example.com", "new@example.com", null, null));
+        emailChangeEmailService.beginEmailChange("user-001", "user@example.com", "new@example.com", null, null);
+
+        verify(mockEmailService).sendMessage(eq("owner@example.com"), eq(MessageType.CHANGE_EMAIL),
+                eq("You already have an account"), contains("already has an account"));
+        verifyNoInteractions(mockExpiringCodeStore);
     }
 
     @Test

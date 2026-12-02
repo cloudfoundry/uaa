@@ -22,6 +22,7 @@ import org.cloudfoundry.identity.uaa.scim.exception.InvalidPasswordException;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.InternalAuthenticationServiceException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.util.StringUtils;
@@ -32,9 +33,10 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.sql.Timestamp;
 
 public class ResetPasswordAuthenticationFilter extends OncePerRequestFilter {
+    private static final String INVALID_CODE_MESSAGE = "Sorry, your reset password link is no longer valid. Please request a new one";
+
     private final ResetPasswordService service;
     private final AuthenticationSuccessHandler handler;
     private final AuthenticationEntryPoint entryPoint;
@@ -60,7 +62,7 @@ public class ResetPasswordAuthenticationFilter extends OncePerRequestFilter {
             expiringCode = expiringCodeStore.retrieveCode(code, IdentityZoneHolder.get().getId());
             validation.throwIfNotValid();
             if (expiringCode == null) {
-                throw new InvalidCodeException("invalid_code", "Sorry, your reset password link is no longer valid. Please request a new one", 422);
+                throw new InvalidCodeException("invalid_code", INVALID_CODE_MESSAGE, 422);
             }
             ResetPasswordService.ResetPasswordResponse resetPasswordResponse = service.resetPassword(expiringCode, password);
             String redirectUri = resetPasswordResponse.getRedirectUri();
@@ -70,24 +72,30 @@ public class ResetPasswordAuthenticationFilter extends OncePerRequestFilter {
                 response.sendRedirect(request.getContextPath() + "/login?success=password_reset&form_redirect_uri=" + redirectUri);
             }
         } catch (InvalidPasswordException e) {
-            if (expiringCode != null) {
-                refreshCode(request, expiringCode);
-            }
-            entryPoint.commence(request, response, new BadCredentialsException(e.getMessagesAsOneString(), e));
+            commenceWithRetryCode(request, response, expiringCode, new BadCredentialsException(e.getMessagesAsOneString(), e));
         } catch (UaaException e) {
             entryPoint.commence(request, response, new InternalAuthenticationServiceException(e.getMessage(), e));
         } catch (PasswordConfirmationException pe) {
-            if (expiringCode != null) {
-                refreshCode(request, expiringCode);
-            }
-            entryPoint.commence(request, response, new BadCredentialsException("Password did not pass validation.", pe));
+            commenceWithRetryCode(request, response, expiringCode, new BadCredentialsException("Password did not pass validation.", pe));
         }
         return;
     }
 
-    private void refreshCode(HttpServletRequest request, ExpiringCode expiringCode) {
-        ExpiringCode newCode = expiringCodeStore.generateCode(expiringCode.getData(), new Timestamp(System.currentTimeMillis() + 1000 * 60 * 10), expiringCode.getIntent(), IdentityZoneHolder.get().getId());
-        request.setAttribute("code", newCode.getCode());
+    private void commenceWithRetryCode(HttpServletRequest request, HttpServletResponse response,
+                                      ExpiringCode expiringCode, AuthenticationException failure) throws IOException, ServletException {
+        if (expiringCode != null) {
+            try {
+                ExpiringCode retryCode = expiringCodeStore.generateCode(expiringCode.getData(), expiringCode.getExpiresAt(),
+                        expiringCode.getIntent(), IdentityZoneHolder.get().getId());
+                request.setAttribute("code", retryCode.getCode());
+            } catch (IllegalArgumentException e) {
+                // The code expired while the password was being checked.
+                InvalidCodeException expired = new InvalidCodeException("invalid_code", INVALID_CODE_MESSAGE, 422);
+                entryPoint.commence(request, response, new InternalAuthenticationServiceException(expired.getMessage(), expired));
+                return;
+            }
+        }
+        entryPoint.commence(request, response, failure);
     }
 
 }
