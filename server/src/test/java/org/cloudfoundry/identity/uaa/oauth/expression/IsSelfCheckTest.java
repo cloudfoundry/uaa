@@ -31,6 +31,8 @@ import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.GrantedAuthority;
@@ -170,8 +172,8 @@ class IsSelfCheckTest {
         assertThat(bean.isTokenRevocationForSelf(request, 3)).isTrue();
         //change the user id on the token
         revocableUserToken.setUserId("other-user-id");
-        //still succeed, the client matches
-        assertThat(bean.isTokenRevocationForSelf(request, 3)).isTrue();
+        //fails, the token belongs to another user and a matching client does not make the caller that user
+        assertThat(bean.isTokenRevocationForSelf(request, 3)).isFalse();
         //change the client id on the token
         revocableUserToken.setClientId("other-client-id");
         //should fail
@@ -189,5 +191,38 @@ class IsSelfCheckTest {
         revocableUserToken.setClientId("other-client-id");
         //should fail
         assertThat(bean.isTokenRevocationForSelf(request, 3)).isFalse();
+    }
+
+    // Without the tokens.revoke scope, a token is revoked by its id by the user it was issued to, and by a client that
+    // authenticated without a user, for the tokens issued to that client. A user of the same client is not enough.
+    @ParameterizedTest(name = "{0} caller, token of {1} issued to {2}: allowed={3}")
+    @CsvSource({
+            "user,   same-user,  same-client,  true",
+            "user,   same-user,  other-client, true",
+            "user,   other-user, same-client,  false",
+            "user,   other-user, other-client, false",
+            "user,   none,       same-client,  false",
+            "user,   none,       other-client, false",
+            "client, other-user, same-client,  true",
+            "client, other-user, other-client, false",
+            "client, none,       same-client,  true",
+            "client, none,       other-client, false"
+    })
+    void isTokenRevocationForSelf_matchesUserOfTokenOrClientOfClientOnlyCaller(
+            String caller, String tokenUser, String tokenClient, boolean allowed) {
+        RevocableToken token = new RevocableToken()
+                .setTokenId("token-id")
+                .setUserId(switch (tokenUser) {
+                    case "same-user" -> id;
+                    case "other-user" -> "other-user-id";
+                    default -> null;
+                })
+                .setClientId("same-client".equals(tokenClient) ? clientId : "other-client-id");
+        request.setPathInfo("/oauth/token/revoke/" + token.getTokenId());
+        when(tokenProvisioning.retrieve(eq(token.getTokenId()), eq(IdentityZoneHolder.get().getId()))).thenReturn(token);
+        SecurityContextHolder.getContext().setAuthentication(
+                "user".equals(caller) ? oAuth2AuthenticationWithUser : oAuth2AuthenticationWithoutUser);
+
+        assertThat(bean.isTokenRevocationForSelf(request, 3)).isEqualTo(allowed);
     }
 }
