@@ -23,6 +23,7 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.cloudfoundry.identity.uaa.client.InMemoryClientDetailsService;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
+import org.cloudfoundry.identity.uaa.oauth.InvalidSignatureException;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoService;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTokenException;
@@ -56,6 +57,8 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import javax.crypto.spec.SecretKeySpec;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -553,6 +556,51 @@ public class JwtTokenSignedByThisUAATest {
 
                 buildAccessTokenValidator(getToken(), new KeyInfoService("https://localhost"))
                         .checkSignature(verifier)).asInstanceOf(InstanceOfAssertFactories.throwable(InvalidTokenException.class));
+    }
+
+    @Test
+    void accessTokenWithABadSignatureDoesNotPutTheTokenInTheException() {
+        signer = new UaaMacSigner(new SecretKeySpec("some_other_key".getBytes(), "HS256"));
+        String token = getToken();
+
+        assertThatThrownBy(() -> buildAccessTokenValidator(token, new KeyInfoService("https://localhost")))
+                .satisfies(exception -> assertSignatureFailureWithoutTheToken(exception, token));
+    }
+
+    @Test
+    void refreshTokenWithABadSignatureDoesNotPutTheTokenInTheException() {
+        signer = new UaaMacSigner(new SecretKeySpec("some_other_key".getBytes(), "HS256"));
+        String token = getToken();
+
+        assertThatThrownBy(() -> buildRefreshTokenValidator(token, new KeyInfoService("https://localhost")))
+                .satisfies(exception -> assertSignatureFailureWithoutTheToken(exception, token));
+    }
+
+    @Test
+    void idTokenWithABadSignatureDoesNotPutTheTokenInTheException() {
+        signer = new UaaMacSigner(new SecretKeySpec("some_other_key".getBytes(), "HS256"));
+        String token = getToken();
+        ChainedSignatureVerifier chainedVerifier = mock(ChainedSignatureVerifier.class);
+        when(chainedVerifier.getDelegates()).thenReturn(List.of(verifier));
+
+        assertThatThrownBy(() -> buildIdTokenValidator(token, chainedVerifier, new KeyInfoService("https://localhost")))
+                .satisfies(exception -> assertSignatureFailureWithoutTheToken(exception, token));
+    }
+
+    private static void assertSignatureFailureWithoutTheToken(Throwable exception, String token) {
+        // what the caller sees does not change
+        assertThat(exception)
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("Could not verify token signature.");
+        assertThat(((InvalidTokenException) exception).getHttpErrorCode()).isEqualTo(401);
+
+        // a logger prints the message of every cause with the stack trace, and the token is not in it
+        StringWriter stackTrace = new StringWriter();
+        exception.printStackTrace(new PrintWriter(stackTrace));
+        assertThat(stackTrace.toString()).doesNotContain(token);
+
+        // the cause is the exception of the failed verification
+        assertThat(exception).hasCauseInstanceOf(InvalidSignatureException.class);
     }
 
     @Test
