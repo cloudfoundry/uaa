@@ -239,6 +239,17 @@ The OAuth2 spec includes a ``scope`` parameter as part of the token granting req
 
 Resource IDs have some of the character of a scope, except that the clients themselves don't need to know about them - it is information exchanged between the Authorization and Resource Servers.  The examples in this document use a ``scope`` parameter that indicates a resource server, e.g. a Cloud Controller instance. This is a suggested usage, but whether it is adopted by the real Cloud Controller is not crucial to the system.  Similarly any Resource Server that wants to can check the allowed resource IDs if there are any, but it is not mandatory to do so.
 
+A Note on the ``access_token`` Request Parameter
+------------------------------------------------
+
+The protected endpoints, for example ``/Users``, ``/Groups``, ``/oauth/clients``, ``/identity-zones`` and ``/userinfo``, take the access token from the ``Authorization: Bearer <token>`` header. When the header is missing they also accept the token as the ``access_token`` request parameter, which `RFC 6750 section 2.3`_ permits and discourages. The parameter is deprecated: send the token in the header.
+
+The UAA logs a warning for every request that uses the parameter. The warning names the method and the path and never the token, so that operators can find the clients that still use it.
+
+A URL is recorded by every system that logs requests. gorouter logs the query string of ``GET`` requests unless ``router.redact_query_parameters`` is ``hash`` or ``all``, and that setting acts on ``GET`` requests only: the query string of any other method is always logged. The access log that uaa-release configures for Tomcat records the path without the query string.
+
+.. _RFC 6750 section 2.3: https://datatracker.ietf.org/doc/html/rfc6750#section-2.3
+
 Authorization Code Grant
 ------------------------
 

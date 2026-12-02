@@ -3,6 +3,7 @@ package org.cloudfoundry.identity.uaa.oauth.provider.authentication;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.cloudfoundry.identity.uaa.oauth.common.OAuth2AccessToken;
+import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.authentication.preauth.PreAuthenticatedAuthenticationToken;
 
@@ -42,6 +43,10 @@ public class BearerTokenExtractor implements TokenExtractor {
                 logger.debug("Token not found in request parameters.  Not an OAuth2 request.");
             } else {
                 request.setAttribute(OAuth2AuthenticationDetails.ACCESS_TOKEN_TYPE, OAuth2AccessToken.BEARER_TYPE);
+                // a URL is recorded by every system that logs requests: name the request, never the token
+                logger.warn("Bearer token in the " + OAuth2AccessToken.ACCESS_TOKEN + " request parameter on "
+                        + request.getMethod() + " " + UaaStringUtils.getCleanedUserControlString(request.getRequestURI())
+                        + ". This is deprecated: send the token in the Authorization header.");
             }
         }
 
