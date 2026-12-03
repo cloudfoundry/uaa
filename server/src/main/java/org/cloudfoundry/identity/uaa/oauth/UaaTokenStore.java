@@ -146,12 +146,12 @@ public class UaaTokenStore implements AuthorizationCodeServices {
             if (tokenCode != null) {
                 int deletedRows = template.update(SQL_DELETE_STATEMENT, code, zoneId);
                 if (deletedRows != 1) {
-                    throw new InvalidGrantException("Invalid authorization code: " + code);
+                    throw new InvalidGrantException("Invalid authorization code");
                 }
                 
                 if (tokenCode.isExpired()) {
                     logger.debug("[oauth_code] Found code, but it expired:{}", tokenCode);
-                    throw new InvalidGrantException("Authorization code expired: " + code);
+                    throw new InvalidGrantException("Authorization code expired");
                 } else {
                     return tokenCode.deserialize();
                 }
@@ -159,7 +159,7 @@ public class UaaTokenStore implements AuthorizationCodeServices {
         } catch (EmptyResultDataAccessException _) {
             // ignore
         }
-        throw new InvalidGrantException("Invalid authorization code: " + code);
+        throw new InvalidGrantException("Invalid authorization code");
     }
 
     protected byte[] serializeOauth2Authentication(OAuth2Authentication auth2Authentication) {
