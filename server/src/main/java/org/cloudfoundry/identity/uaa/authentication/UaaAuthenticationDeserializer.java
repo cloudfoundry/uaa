@@ -19,6 +19,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationContext;
 import org.springframework.security.core.GrantedAuthority;
 import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.ValueDeserializer;
 
 import java.util.List;
@@ -32,6 +33,9 @@ import static java.util.Collections.emptySet;
 public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthentication> implements UaaAuthenticationJsonBase {
     @Override
     public UaaAuthentication deserialize(JsonParser jp, DeserializationContext ctxt) {
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
+            throw MismatchedInputException.from(jp, UaaAuthentication.class, "Expected a JSON object for an authentication");
+        }
         UaaAuthenticationDetails details = null;
         UaaPrincipal princpal = null;
         List<? extends GrantedAuthority> authorities = emptyList();
@@ -44,8 +48,12 @@ public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthenti
         long previousLoginSuccessTime = -1;
         String idpIdToken = null;
         Map<String, List<String>> userAttributes = emptyMap();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.currentToken() == JsonToken.PROPERTY_NAME) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, UaaAuthentication.class, "Unexpected end of input in authentication");
+            }
+            if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
                 jp.nextToken();
                 if (NULL_STRING.equals(jp.getString())) {
@@ -80,6 +88,9 @@ public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthenti
                 } else if (IDP_ID_TOKEN.equals(fieldName)) {
                     idpIdToken = jp.readValueAs(new TypeReference<String>() {
                     });
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }

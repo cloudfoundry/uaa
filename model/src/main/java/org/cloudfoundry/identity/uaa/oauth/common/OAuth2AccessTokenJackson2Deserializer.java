@@ -3,6 +3,7 @@ package org.cloudfoundry.identity.uaa.oauth.common;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.deser.std.StdDeserializer;
 import org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils;
 import org.cloudfoundry.identity.uaa.oauth.token.CompositeToken;
@@ -34,7 +35,9 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
 
     @Override
     public OAuth2AccessToken deserialize(JsonParser jp, DeserializationContext ctxt) {
-
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
+            throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a JSON object for an access token");
+        }
         String idTokenValue = null;
         String tokenValue = null;
         String tokenType = null;
@@ -43,9 +46,22 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
         Set<String> scope = null;
         Map<String, Object> additionalInformation = new LinkedHashMap<>();
 
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Unexpected end of input in access token");
+            }
             String name = jp.currentName();
-            jp.nextToken();
+            JsonToken valueToken = jp.nextToken();
+            if (valueToken == null) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Unexpected end of input in access token");
+            }
+            if (valueToken.isStructStart() && isScalarField(name)) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a scalar value for " + name);
+            }
+            if (OAuth2AccessToken.SCOPE.equals(name) && valueToken == JsonToken.START_OBJECT) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a string or array for scope");
+            }
             if (OAuth2AccessToken.ACCESS_TOKEN.equals(name)) {
                 tokenValue = jp.getString();
             } else if (CompositeToken.ID_TOKEN.equals(name)) {
@@ -82,11 +98,26 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
         return accessToken;
     }
 
+    private static boolean isScalarField(String name) {
+        return OAuth2AccessToken.ACCESS_TOKEN.equals(name)
+                || CompositeToken.ID_TOKEN.equals(name)
+                || OAuth2AccessToken.TOKEN_TYPE.equals(name)
+                || OAuth2AccessToken.REFRESH_TOKEN.equals(name)
+                || OAuth2AccessToken.EXPIRES_IN.equals(name);
+    }
+
     private Set<String> parseScope(JsonParser jp) {
         Set<String> scope;
         if (jp.currentToken() == JsonToken.START_ARRAY) {
             scope = new TreeSet<>();
-            while (jp.nextToken() != JsonToken.END_ARRAY) {
+            JsonToken token;
+            while ((token = jp.nextToken()) != JsonToken.END_ARRAY) {
+                if (token == null) {
+                    throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Unexpected end of input in scope");
+                }
+                if (token.isStructStart()) {
+                    throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected scalar entries in scope");
+                }
                 scope.add(jp.getValueAsString());
             }
         } else {
