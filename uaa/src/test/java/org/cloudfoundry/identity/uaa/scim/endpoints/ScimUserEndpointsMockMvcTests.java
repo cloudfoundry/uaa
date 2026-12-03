@@ -1420,6 +1420,73 @@ class ScimUserEndpointsMockMvcTests {
                         403, "$.error", "invalid_self_edit");
             }
 
+            @Test
+            void put_selfUpdate_WithAccessToken_WhenAliasZidIsSet_shouldResultIn403() throws Exception {
+                regularUser.setAliasZid(IdentityZone.getUaaZoneId());
+
+                test_put_selfUpdate_WithAccessToken()
+                        .andExpect(status().is(403))
+                        .andExpect(jsonPath("$.error").value("invalid_self_edit"));
+                assertStoredUserIsUnchanged();
+            }
+
+            @Test
+            void put_selfUpdate_WithAccessToken_WhenOnlyTheNameIsChanged_shouldResultIn200() throws Exception {
+                regularUser.setName(new ScimUser.Name("newGivenName", "newFamilyName"));
+
+                test_put_selfUpdate_WithAccessToken()
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.name.givenName").value("newGivenName"));
+            }
+
+            @Test
+            void put_selfUpdate_WithAccessToken_WhenNameIsChangedAndAliasPropertiesAreEmpty_shouldResultIn200() throws Exception {
+                regularUser.setName(new ScimUser.Name("newGivenName", "newFamilyName"));
+                regularUser.setAliasId("");
+                regularUser.setAliasZid("");
+
+                test_put_selfUpdate_WithAccessToken()
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.name.givenName").value("newGivenName"));
+            }
+
+            @Test
+            void patch_selfUpdate_WithAccessToken_WhenAliasZidIsSet_shouldResultIn403() throws Exception {
+                test_patch_selfUpdate_WithAccessToken(
+                        "{\"aliasZid\": \"" + IdentityZone.getUaaZoneId() + "\"}",
+                        403, "$.error", "invalid_self_edit");
+                assertStoredUserIsUnchanged();
+            }
+
+            @Test
+            void patch_selfUpdate_WithAccessToken_WhenAliasIdIsSet_shouldResultIn403() throws Exception {
+                test_patch_selfUpdate_WithAccessToken(
+                        "{\"aliasId\": \"" + UUID.randomUUID() + "\"}",
+                        403, "$.error", "invalid_self_edit");
+                assertStoredUserIsUnchanged();
+            }
+
+            ResultActions test_put_selfUpdate_WithAccessToken() throws Exception {
+                String accessToken = getAccessTokenForUser(regularUser);
+
+                MockHttpServletRequestBuilder put = put("/Users/" + regularUser.getId())
+                        .headers(zoneSeeder.getZoneSubdomainRequestHeader())
+                        .header("Authorization", "Bearer " + accessToken)
+                        .header("If-Match", "\"" + regularUser.getVersion() + "\"")
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsBytes(regularUser));
+
+                return mockMvc.perform(put).andDo(print());
+            }
+
+            private void assertStoredUserIsUnchanged() {
+                ScimUser storedUser = usersRepository.retrieve(regularUser.getId(), zoneSeeder.getIdentityZoneId());
+                assertThat(storedUser.getAliasId()).isNull();
+                assertThat(storedUser.getAliasZid()).isNull();
+                assertThat(storedUser.getVersion()).isEqualTo(regularUser.getVersion());
+            }
+
             void test_patch_selfUpdate_WithAccessToken(String patchRequestBody, int expectedHttpStatusCode, String expectedJsonPath, String expectedValueAtJsonPath) throws Exception {
                 String accessToken = getAccessTokenForUser(regularUser);
 

@@ -9,6 +9,8 @@ import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 
 import java.util.Objects;
 
+import static org.springframework.util.StringUtils.hasText;
+
 public class ScimUserUpdateDiff {
     private final ScimUserProvisioning scimUserProvisioning;
 
@@ -31,6 +33,7 @@ public class ScimUserUpdateDiff {
                 Objects.equals(scimUserFromDb.getSalt(), scimUserFromRequest.getSalt()) &&
                 Objects.equals(scimUserFromDb.getDisplayName(), scimUserFromRequest.getDisplayName()) &&
                 externalIdsEquivalent(scimUserFromRequest, scimUserFromDb) &&
+                aliasPropertiesEquivalent(scimUserFromRequest, scimUserFromDb) &&
                 phoneNumbersEquivalent(scimUserFromRequest, scimUserFromDb) &&
                 originsEquivalent(scimUserFromRequest, scimUserFromDb) &&
                 scimUserFromDb.getUserName().equals(scimUserFromRequest.getUserName()) &&
@@ -52,6 +55,15 @@ public class ScimUserUpdateDiff {
     private boolean externalIdsEquivalent(ScimUser scimUserFromRequest, ScimUser scimUserFromDb) {
         return Objects.equals(scimUserFromDb.getExternalId(), scimUserFromRequest.getExternalId()) ||
                 scimUserFromDb.getExternalId() == null && scimUserFromRequest.getExternalId().isEmpty();
+    }
+
+    private boolean aliasPropertiesEquivalent(ScimUser scimUserFromRequest, ScimUser scimUserFromDb) {
+        return Objects.equals(blankToNull(scimUserFromDb.getAliasId()), blankToNull(scimUserFromRequest.getAliasId())) &&
+                Objects.equals(blankToNull(scimUserFromDb.getAliasZid()), blankToNull(scimUserFromRequest.getAliasZid()));
+    }
+
+    private static String blankToNull(String value) {
+        return hasText(value) ? value : null;
     }
 
     private boolean isInternalUser(ScimUser scimUserFromDb) {
