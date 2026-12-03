@@ -38,6 +38,9 @@ import org.cloudfoundry.identity.uaa.zone.event.IdentityProviderModifiedEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
@@ -688,6 +691,83 @@ class IdentityProviderEndpointsMockMvcTests {
 
         IdentityProviderStatus updatedStatus = JsonUtils.readValue(mvcResult.getResponse().getContentAsString(), IdentityProviderStatus.class);
         assertEquals(identityProviderStatus.getRequirePasswordChange(), updatedStatus.getRequirePasswordChange());
+    }
+
+    private static final String PRIVATE_KEY_MARKER = "-----BEGIN PRIVATE KEY-----marker-0123456789-----END PRIVATE KEY-----";
+
+    private IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> oidcProviderWithJwtClientAuthentication(Map<String, String> jwtClientAuthentication) throws MalformedURLException {
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> provider = getOAuthProviderConfig();
+        OIDCIdentityProviderDefinition config = (OIDCIdentityProviderDefinition) provider.getConfig();
+        config.setRelyingPartySecret(null);
+        config.setJwtClientAuthentication(jwtClientAuthentication);
+        provider.setOriginKey("oidc-" + RandomStringUtils.randomAlphabetic(8).toLowerCase());
+        return provider;
+    }
+
+    private static Map<String, String> jwtClientAuthenticationWithInlineKey(String key) {
+        Map<String, String> jwtClientAuthentication = new HashMap<>();
+        jwtClientAuthentication.put("kid", "client-key-1");
+        jwtClientAuthentication.put("alg", "RS256");
+        jwtClientAuthentication.put("cert", "-----BEGIN CERTIFICATE-----public-----END CERTIFICATE-----");
+        if (key != null) {
+            jwtClientAuthentication.put("key", key);
+        }
+        return jwtClientAuthentication;
+    }
+
+    private MvcResult postProvider(IdentityProvider<?> provider, ResultMatcher expected) throws Exception {
+        return mockMvc.perform(post("/identity-providers")
+                .header("Authorization", "bearer " + adminToken)
+                .contentType(APPLICATION_JSON)
+                .content(JsonUtils.writeValueAsString(provider)))
+                .andExpect(expected)
+                .andReturn();
+    }
+
+    // A reference in key, cert, alg or kid to a property that does not end with the option name or does not start with
+    // jwt.client. or global.jwk., and a reference for sub, iss or aud, is rejected when the provider is saved.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void create_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthentication), status().isUnprocessableEntity());
+    }
+
+    // The same rule applies when an existing provider is updated.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void update_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        MvcResult created = postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER)), status().isCreated());
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> stored = JsonUtils.readValue(created.getResponse().getContentAsString(),
+                new TypeReference<IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition>>() {
+                });
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthentication);
+        update.setId(stored.getId());
+        update.setOriginKey(stored.getOriginKey());
+
+        mockMvc.perform(put("/identity-providers/" + stored.getId())
+                .header("Authorization", "bearer " + adminToken)
+                .contentType(APPLICATION_JSON)
+                .content(JsonUtils.writeValueAsString(update)))
+                .andExpect(status().isUnprocessableEntity());
+    }
+
+    // The documented references for the key material (with and without a default) and a literal key are still
+    // accepted.
+    @ParameterizedTest
+    @ValueSource(strings = {"${jwt.client.key}", "${global.jwk.oidc-trust.key}", "${jwt.client.key:fallback}", PRIVATE_KEY_MARKER})
+    void create_with_an_allowed_jwt_client_authentication_key_is_accepted(String key) throws Exception {
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(key)), status().isCreated());
     }
 
     private IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> getOAuthProviderConfig() throws MalformedURLException {
