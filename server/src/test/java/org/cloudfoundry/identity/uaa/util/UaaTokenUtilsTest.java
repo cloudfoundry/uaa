@@ -6,9 +6,13 @@ import org.cloudfoundry.identity.uaa.oauth.jwt.UaaMacSigner;
 import org.cloudfoundry.identity.uaa.oauth.token.ClaimConstants;
 import org.cloudfoundry.identity.uaa.oauth.token.Claims;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedList;
@@ -154,6 +158,21 @@ class UaaTokenUtilsTest {
                 UaaTokenUtils.getClaims("not.a.jwt", Map.class)).asInstanceOf(InstanceOfAssertFactories.throwable(InvalidTokenException.class));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "token-marker, token-marker",
+            "eyJhbGciOiJIUzI1NiJ9.payload-marker.c2lnbmF0dXJl, payload-marker"
+    })
+    void getClaims_keepsTheTokenOutOfTheException(String token, String marker) {
+        assertThatThrownBy(() -> UaaTokenUtils.getClaims(token, Map.class))
+                .asInstanceOf(InstanceOfAssertFactories.throwable(InvalidTokenException.class))
+                .satisfies(exception -> assertThat(exception.getHttpErrorCode()).isEqualTo(401))
+                .hasMessageStartingWith("Invalid token (could not decode)")
+                .hasCauseInstanceOf(Exception.class)
+                .hasMessageNotContaining(marker)
+                .satisfies(exception -> assertThat(printedStackTrace(exception)).doesNotContain(marker));
+    }
+
     @Test
     void getClaims_WhenClaimsAreMissing_returnsEmptyMap() {
         Map<String, Object> headers = new HashMap<>();
@@ -163,5 +182,11 @@ class UaaTokenUtilsTest {
 
         Map<String, Object> claims = UaaTokenUtils.getClaims(tokenWithNoClaims, Map.class);
         assertThat(claims).isEmpty();
+    }
+
+    private static String printedStackTrace(Throwable throwable) {
+        StringWriter stackTrace = new StringWriter();
+        throwable.printStackTrace(new PrintWriter(stackTrace));
+        return stackTrace.toString();
     }
 }
