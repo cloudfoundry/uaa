@@ -988,7 +988,7 @@ class CheckTokenEndpointTests {
         initCheckTokenEndpointTests(signerKey, useOpaque);
         OAuth2AccessToken accessToken = tokenServices.createAccessToken(authentication);
         Claims result = endpoint.checkToken(accessToken.getValue(), List.of(), request);
-        Integer iat = result.getIat();
+        Long iat = result.getIat();
         assertThat(iat).isNotNull();
         Long exp = result.getExp();
         assertThat(exp).isNotNull()
