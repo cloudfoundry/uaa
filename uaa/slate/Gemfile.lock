@@ -112,7 +112,7 @@ GEM
     prism (2.1.0-x86_64-linux-gnu)
     public_suffix (7.1.0)
     racc (1.8.1)
-    rack (3.2.8)
+    rack (3.2.9)
     rackup (2.3.1)
       rack (>= 3)
     rb-fsevent (0.11.2)
