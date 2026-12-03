@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.provider.oauth;
 
 import org.cloudfoundry.identity.uaa.constants.ClientAuthentication;
+import org.cloudfoundry.identity.uaa.oauth.jwt.JwtClientAuthentication;
 import org.cloudfoundry.identity.uaa.provider.AbstractExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.AbstractIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.BaseIdentityProviderValidator;
@@ -58,6 +59,8 @@ public class ExternalOAuthIdentityProviderConfigValidator extends BaseIdentityPr
                 errors.add("No OAuth standard parameters allowed in section additionalAuthzParameters");
             }
             hasKeyConfigured = oidcIdentityProviderDefinition.getJwtClientAuthentication() != null;
+            JwtClientAuthentication.getOptionsWithReferenceNotAllowed(oidcIdentityProviderDefinition.getJwtClientAuthentication())
+                    .forEach(option -> errors.add("jwtClientAuthentication option [%s] has a reference that is not allowed".formatted(option)));
         }
 
         if (!hasText(def.getRelyingPartyId())) {

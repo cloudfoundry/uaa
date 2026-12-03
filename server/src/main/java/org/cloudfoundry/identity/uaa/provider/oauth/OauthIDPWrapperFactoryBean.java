@@ -16,12 +16,15 @@ package org.cloudfoundry.identity.uaa.provider.oauth;
 import org.cloudfoundry.identity.uaa.constants.ClientAuthentication;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.login.Prompt;
+import org.cloudfoundry.identity.uaa.oauth.jwt.JwtClientAuthentication;
 import org.cloudfoundry.identity.uaa.provider.AbstractExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.IdentityProvider;
 import org.cloudfoundry.identity.uaa.provider.IdentityProviderWrapper;
 import org.cloudfoundry.identity.uaa.provider.OIDCIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.RawExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -36,9 +39,11 @@ import static org.cloudfoundry.identity.uaa.constants.OriginKeys.OAUTH20;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.OIDC10;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.ATTRIBUTE_MAPPINGS;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.STORE_CUSTOM_ATTRIBUTES_NAME;
+import static org.cloudfoundry.identity.uaa.util.UaaStringUtils.getCleanedUserControlString;
 import static org.springframework.util.StringUtils.hasText;
 
 public class OauthIDPWrapperFactoryBean {
+    private static final Logger logger = LoggerFactory.getLogger(OauthIDPWrapperFactoryBean.class);
     private Map<String, AbstractExternalOAuthIdentityProviderDefinition> oauthIdpDefinitions = new HashMap<>();
     private List<IdentityProviderWrapper> providers = new LinkedList<>();
 
@@ -92,6 +97,11 @@ public class OauthIDPWrapperFactoryBean {
         oidcIdentityProviderDefinition.setSetForwardHeader(idpDefinitionMap.get("setForwardHeader") == null ? false : (boolean) idpDefinitionMap.get("setForwardHeader"));
         oidcIdentityProviderDefinition.setPrompts((List<Prompt>) idpDefinitionMap.get("prompts"));
         setJwtClientAuthentication(idpDefinitionMap, oidcIdentityProviderDefinition);
+        // Providers from uaa.yml are not checked like those saved through the API: name each reference that is not
+        // allowed when uaa.yml is loaded, before a login through the provider fails or uses the default of the option.
+        JwtClientAuthentication.getOptionsWithReferenceNotAllowed(oidcIdentityProviderDefinition.getJwtClientAuthentication())
+                .forEach(option -> logger.warn("jwtClientAuthentication option [{}] of the identity provider [{}] in uaa.yml has a reference that is not allowed",
+                        option, getCleanedUserControlString(alias)));
         oauthIdpDefinitions.put(alias, oidcIdentityProviderDefinition);
         rawDef = oidcIdentityProviderDefinition;
         provider.setType(OriginKeys.OIDC10);

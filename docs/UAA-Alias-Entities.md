@@ -138,6 +138,16 @@ This is done by referencing the path of the key and/or certificate (defined in `
 For example, the IdP config field `jwtClientAuthentication.key` can be set to `${jwt.client.key}` to use the private key
 defined in the `uaa.yml` in the property `jwt.client.key`.
 
+Only the options `kid`, `key`, `cert` and `alg` can reference a property. The property name must start with `jwt.client.`
+or `global.jwk.`, and its last part must be the name of the option (for example `jwt.client.key` for `key` and
+`jwt.client.cert` for `cert`). The options `sub`, `iss` and `aud` cannot be a reference.
+A reference that does not follow these rules is rejected when the identity provider is created or updated through the
+API. For an identity provider from `uaa.yml`, UAA logs a warning for each such reference at startup.
+For an identity provider that is already stored, a login fails if `kid`, `key`, `cert` or `alg` has such a reference,
+and `sub`, `iss` and `aud` use their defaults.
+A login also fails if the property that `key` references does not hold a PEM private key; this is checked when the
+property is read.
+
 Such dynamic lookups were only allowed **in the "uaa" zone**.
 With the alias feature, dynamic lookups are also allowed in custom zones (i.e., any other zone than "uaa") **if the
 identity provider has an alias**.

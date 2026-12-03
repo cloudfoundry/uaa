@@ -35,6 +35,8 @@ import org.cloudfoundry.identity.uaa.provider.oauth.OidcMetadataFetcher;
 import org.cloudfoundry.identity.uaa.provider.oauth.OidcMetadataFetchingException;
 import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManagerImpl;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -58,6 +60,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.cloudfoundry.identity.uaa.util.UaaStringUtils.getCleanedUserControlString;
 import static org.cloudfoundry.identity.uaa.util.UaaStringUtils.isNotEmpty;
 
 public class JwtClientAuthentication {
@@ -65,6 +68,13 @@ public class JwtClientAuthentication {
   public static final String GRANT_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
   public static final String CLIENT_ASSERTION = "client_assertion";
   public static final String CLIENT_ASSERTION_TYPE = "client_assertion_type";
+  private static final Logger log = LoggerFactory.getLogger(JwtClientAuthentication.class);
+  // the options of jwtClientAuthentication that are read for the client assertion
+  private static final List<String> OPTIONS = List.of("kid", "key", "cert", "alg", "sub", "iss", "aud");
+  // the options of the signing key, the only ones that can reference a property
+  private static final List<String> REFERENCEABLE_OPTIONS = List.of("kid", "key", "cert", "alg");
+  private static final List<String> REFERENCEABLE_PROPERTY_PREFIXES = List.of("jwt.client.", "global.jwk.");
+  private static final Pattern PEM_PRIVATE_KEY = Pattern.compile("-----BEGIN [A-Z ]*PRIVATE KEY-----");
   private static final Pattern DYNAMIC_VALUE_PARAMETER_PATTERN = Pattern.compile("^\\$\\{(?<name>[\\w.\\-]++)(:++(?<default>[\\w:./=+\\-]++)*+)?}$");
 
   // no signature check with invalid algorithms
@@ -96,10 +106,12 @@ public class JwtClientAuthentication {
           final boolean allowDynamicValueLookupInCustomZone
   ) {
     HashMap<String, String> jwtClientConfiguration = Optional.ofNullable(getJwtClientConfigurationElements(config.getJwtClientAuthentication())).orElse(new HashMap<>());
-        String subject = readJwtClientOption(jwtClientConfiguration.get("sub"), config.getRelyingPartyId(), allowDynamicValueLookupInCustomZone);
-    String issuer = readJwtClientOption(jwtClientConfiguration.get("iss"), config.getRelyingPartyId(), allowDynamicValueLookupInCustomZone);
-    String audience = readJwtClientOption(jwtClientConfiguration.get("aud"), config.getTokenUrl().toString(), allowDynamicValueLookupInCustomZone);
-    String kid = readJwtClientOption(jwtClientConfiguration.get("kid"), keyInfoService.getActiveKey().keyId(), allowDynamicValueLookupInCustomZone);
+    String relyingPartyId = config.getRelyingPartyId();
+    failForReferencesNotAllowedInTheSigningKey(jwtClientConfiguration, relyingPartyId);
+    String subject = readJwtClientOption("sub", jwtClientConfiguration.get("sub"), relyingPartyId, allowDynamicValueLookupInCustomZone, relyingPartyId);
+    String issuer = readJwtClientOption("iss", jwtClientConfiguration.get("iss"), relyingPartyId, allowDynamicValueLookupInCustomZone, relyingPartyId);
+    String audience = readJwtClientOption("aud", jwtClientConfiguration.get("aud"), config.getTokenUrl().toString(), allowDynamicValueLookupInCustomZone, relyingPartyId);
+    String kid = readJwtClientOption("kid", jwtClientConfiguration.get("kid"), keyInfoService.getActiveKey().keyId(), allowDynamicValueLookupInCustomZone, relyingPartyId);
     Claims claims = new Claims();
     claims.setAud(Arrays.asList(audience));
     claims.setSub(subject);
@@ -107,7 +119,7 @@ public class JwtClientAuthentication {
     claims.setJti(UUID.randomUUID().toString().replace("-", ""));
     claims.setIat((int) Instant.now().minusSeconds(120).getEpochSecond());
     claims.setExp(Instant.now().plusSeconds(300).getEpochSecond());
-    KeyInfo signingKeyInfo = loadKeyInfo(keyInfoService, jwtClientConfiguration, kid, allowDynamicValueLookupInCustomZone);
+    KeyInfo signingKeyInfo = loadKeyInfo(keyInfoService, jwtClientConfiguration, kid, allowDynamicValueLookupInCustomZone, relyingPartyId);
     return signingKeyInfo.verifierCertificate().isPresent() ?
         JwtHelper.encodePlusX5t(claims.getClaimMap(), signingKeyInfo, signingKeyInfo.verifierCertificate().orElseThrow()).getEncoded() :
         JwtHelper.encode(claims.getClaimMap(), signingKeyInfo).getEncoded();
@@ -292,38 +304,122 @@ public class JwtClientAuthentication {
           KeyInfoService keyInfoService,
           HashMap<String, String> jwtClientConfiguration,
           String kid,
-          final boolean allowDynamicValueLookupInCustomZone
+          final boolean allowDynamicValueLookupInCustomZone,
+          String relyingPartyId
   ) {
     KeyInfo keyInfo;
-    String signingKey = readJwtClientOption(jwtClientConfiguration.get("key"), null, allowDynamicValueLookupInCustomZone);
+    String signingKey = readJwtClientOption("key", jwtClientConfiguration.get("key"), null, allowDynamicValueLookupInCustomZone, relyingPartyId);
     if (signingKey == null) {
       keyInfo = Optional.ofNullable(keyInfoService.getKey(kid)).orElseThrow(() -> new BadCredentialsException("Missing requested signing key"));
     } else {
-      String signingAlg = readJwtClientOption(jwtClientConfiguration.get("alg"), JWSAlgorithm.RS256.getName(), allowDynamicValueLookupInCustomZone);
-      String signingCert = readJwtClientOption(jwtClientConfiguration.get("cert"), null, allowDynamicValueLookupInCustomZone);
+      String signingAlg = readJwtClientOption("alg", jwtClientConfiguration.get("alg"), JWSAlgorithm.RS256.getName(), allowDynamicValueLookupInCustomZone, relyingPartyId);
+      String signingCert = readJwtClientOption("cert", jwtClientConfiguration.get("cert"), null, allowDynamicValueLookupInCustomZone, relyingPartyId);
       keyInfo = KeyInfoBuilder.build(kid, signingKey, UaaStringUtils.DEFAULT_UAA_URL, signingAlg, signingCert);
     }
     return keyInfo;
   }
 
   private static String readJwtClientOption(
+          String option,
           String jwtClientOption,
           String defaultOption,
-          final boolean allowDynamicValueLookupInCustomZone
+          final boolean allowDynamicValueLookupInCustomZone,
+          String relyingPartyId
   ) {
-    String value;
-    if (isNotEmpty(jwtClientOption)) {
-      // check if dynamic value means, a reference to another section in uaa yaml is defined
-      Matcher matcher = getDynamicValueMatcher(jwtClientOption);
-      if (matcher.find()) {
-        value = Optional.ofNullable(getDynamicValue(matcher, allowDynamicValueLookupInCustomZone)).orElse(getDefaultValue(matcher));
-      } else {
-        value = jwtClientOption;
-      }
-    } else {
-      value = defaultOption;
+    if (!isNotEmpty(jwtClientOption)) {
+      return defaultOption;
     }
-    return value;
+    // check if dynamic value means, a reference to another section in uaa yaml is defined
+    Matcher matcher = getDynamicValueMatcher(jwtClientOption);
+    if (!matcher.find()) {
+      return jwtClientOption;
+    }
+    String propertyName = matcher.group("name");
+    if (!isReferenceAllowed(option, propertyName)) {
+      if (REFERENCEABLE_OPTIONS.contains(option)) {
+        throw referenceNotAllowed(option, propertyName, relyingPartyId);
+      }
+      // sub, iss and aud keep their default
+      logReferenceNotAllowed(option, propertyName, relyingPartyId);
+      return defaultOption;
+    }
+    String referencedValue = getDynamicValue(matcher, allowDynamicValueLookupInCustomZone);
+    if (referencedValue == null) {
+      return getDefaultValue(matcher);
+    }
+    if ("key".equals(option) && !isPemPrivateKey(referencedValue)) {
+      // any other value would be used as an HMAC secret
+      log.warn("jwtClientAuthentication option [key] of the identity provider with relying party id [{}] in zone [{}] references the property [{}], which is not a PEM private key",
+              getCleanedUserControlString(relyingPartyId), new IdentityZoneManagerImpl().getCurrentIdentityZoneId(), propertyName);
+      throw new BadCredentialsException("jwtClientAuthentication option [key] does not reference a PEM private key");
+    }
+    return referencedValue;
+  }
+
+  /**
+   * kid, key, cert and alg describe the signing key. A reference that is not allowed in any of them makes the client
+   * assertion fail, as a missing property does, also in an option that is not used (cert and alg are only used
+   * together with key). Only the names in string values are checked here; no property is read.
+   */
+  private static void failForReferencesNotAllowedInTheSigningKey(Map<?, ?> jwtClientConfiguration, String relyingPartyId) {
+    for (String option : REFERENCEABLE_OPTIONS) {
+      if (jwtClientConfiguration.get(option) instanceof String value && isNotEmpty(value)) {
+        Matcher matcher = getDynamicValueMatcher(value);
+        if (matcher.find() && !isReferenceAllowed(option, matcher.group("name"))) {
+          throw referenceNotAllowed(option, matcher.group("name"), relyingPartyId);
+        }
+      }
+    }
+  }
+
+  private static BadCredentialsException referenceNotAllowed(String option, String propertyName, String relyingPartyId) {
+    logReferenceNotAllowed(option, propertyName, relyingPartyId);
+    return new BadCredentialsException("jwtClientAuthentication option [%s] has a reference that is not allowed".formatted(option));
+  }
+
+  private static void logReferenceNotAllowed(String option, String propertyName, String relyingPartyId) {
+    log.warn("jwtClientAuthentication option [{}] of the identity provider with relying party id [{}] in zone [{}] has a reference to the property [{}] that is not allowed",
+            option, getCleanedUserControlString(relyingPartyId), new IdentityZoneManagerImpl().getCurrentIdentityZoneId(), propertyName);
+  }
+
+  // The key is used as an asymmetric key only if it starts with a PEM header (see KeyInfo); it must hold a private key.
+  private static boolean isPemPrivateKey(String value) {
+    String trimmed = value.trim();
+    return trimmed.startsWith("-----BEGIN") && PEM_PRIVATE_KEY.matcher(trimmed).find();
+  }
+
+  /**
+   * A reference ({@code ${name}}) is only read for the options of the signing key (kid, key, cert and alg), and only
+   * from a property whose name starts with {@code jwt.client.} or {@code global.jwk.} and whose last name segment is
+   * the option itself (for example {@code jwt.client.key} for {@code key}). The claims sub, iss and aud are never read
+   * from a reference.
+   */
+  private static boolean isReferenceAllowed(String option, String propertyName) {
+    return REFERENCEABLE_OPTIONS.contains(option)
+            && propertyName != null
+            && REFERENCEABLE_PROPERTY_PREFIXES.stream().anyMatch(propertyName::startsWith)
+            && option.equals(propertyName.substring(propertyName.lastIndexOf('.') + 1));
+  }
+
+  /**
+   * Returns the options of the given jwtClientAuthentication configuration that reference a property that is not
+   * allowed: a reference is allowed only for kid, key, cert and alg, to a property whose name starts with
+   * {@code jwt.client.} or {@code global.jwk.} and ends with the option name. Only the options that are read for the
+   * client assertion are checked; other entries are not used.
+   */
+  public static List<String> getOptionsWithReferenceNotAllowed(Object jwtClientAuthentication) {
+    List<String> options = new ArrayList<>();
+    if (jwtClientAuthentication instanceof Map<?, ?> configuration) {
+      for (String option : OPTIONS) {
+        if (configuration.get(option) instanceof String value) {
+          Matcher matcher = getDynamicValueMatcher(value);
+          if (matcher.find() && !isReferenceAllowed(option, matcher.group("name"))) {
+            options.add(option);
+          }
+        }
+      }
+    }
+    return options;
   }
 
   private static Matcher getDynamicValueMatcher(String value) {
