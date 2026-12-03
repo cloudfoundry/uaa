@@ -14,7 +14,7 @@ import tools.jackson.databind.util.TokenBuffer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// A deserializer that loops forever is reported as a failure after 5 seconds instead of hanging the build.
+// Report a deserializer that does not return as a test failure after 5 seconds.
 @Timeout(value = 5, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ApprovalsJsonDeserializerTests {
 

@@ -3,6 +3,7 @@ package org.cloudfoundry.identity.uaa.approval.impl;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.exc.MismatchedInputException;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
 import tools.jackson.databind.ValueDeserializer;
@@ -25,9 +26,16 @@ public class ApprovalsJsonDeserializer extends ValueDeserializer<Approval> {
 
     @Override
     public Approval deserialize(JsonParser jp, DeserializationContext ctxt) {
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
+            throw MismatchedInputException.from(jp, Approval.class, "Expected a JSON object for an approval");
+        }
         Approval approval = new Approval();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.currentToken() == JsonToken.PROPERTY_NAME) {
+        JsonToken token;
+        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
+            }
+            if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
                 jp.nextToken();
                 if ("userId".equalsIgnoreCase(fieldName)) {
@@ -42,6 +50,9 @@ public class ApprovalsJsonDeserializer extends ValueDeserializer<Approval> {
                     approval.setExpiresAt(jp.readValueAs(Date.class));
                 } else if ("lastUpdatedAt".equalsIgnoreCase(fieldName)) {
                     approval.setLastUpdatedAt(jp.readValueAs(Date.class));
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }

@@ -25,8 +25,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * An ordinary, low-privilege user token must get a prompt 400 when it sends a request body that is
- * valid JSON but not the JSON object the endpoint expects. A handler that loops forever is reported
- * as a failure after 10 seconds instead of hanging the build.
+ * valid JSON but not the JSON object the endpoint expects. A handler that does not return is reported
+ * as a test failure after 10 seconds.
  */
 @DefaultTestContext
 class JsonBodyRobustnessMockMvcTests {
