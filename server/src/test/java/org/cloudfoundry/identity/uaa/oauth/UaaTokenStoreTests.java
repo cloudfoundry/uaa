@@ -16,6 +16,7 @@ import org.cloudfoundry.identity.uaa.util.TimeService;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
+import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManagerImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.support.SqlLobValue;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
@@ -31,12 +33,19 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
 import javax.sql.DataSource;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.io.PrintWriter;
+import java.io.Serial;
+import java.io.Serializable;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -47,10 +56,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -131,14 +143,32 @@ class UaaTokenStoreTests {
                 .containsExactlyInAnyOrder("group1", "group2", "group3");
     }
 
+    // A code of the old store is a row without expiresat, with a Java serialized authentication. It is not redeemed, and
+    // stays until the cleanup removes it, see cleanUpLegacyCodesCodesWithoutExpiresAtAfter3Days.
     @Test
-    void consumeClientCredentialsFromOldStore() {
+    void consumeClientCredentialsFromOldStoreIsRejected() {
         String code = legacyCodeServices.createAuthorizationCode(clientAuthentication);
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?", Integer.class, new Object[]{code})).isOne();
-        OAuth2Authentication authentication = store.consumeAuthorizationCode(code);
-        assertThat(authentication).isNotNull();
-        assertThat(authentication.isClientOnly()).isTrue();
-        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?", Integer.class, new Object[]{code})).isZero();
+        assertThatThrownBy(() -> store.consumeAuthorizationCode(code)).isInstanceOf(InvalidGrantException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?", Integer.class, new Object[]{code})).isOne();
+    }
+
+    // The stored object of a code of the old store is never read: whatever it contains, the code is rejected.
+    @Test
+    void aCodeFromTheOldStoreIsRejectedWithoutDeserializingIt() throws Exception {
+        ByteArrayOutputStream serialized = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(serialized)) {
+            out.writeObject(new DeserializationMarker());
+        }
+        insertLegacyCode("legacy-code", serialized.toByteArray());
+        DeserializationMarker.DESERIALIZED.set(false);
+
+        Throwable thrown = catchThrowable(() -> store.consumeAuthorizationCode("legacy-code"));
+
+        assertSoftly(softly -> {
+            softly.assertThat(DeserializationMarker.DESERIALIZED).as("the stored object was deserialized").isFalse();
+            softly.assertThat(thrown).as("consuming the code").isInstanceOf(InvalidGrantException.class);
+        });
     }
 
     @Test
@@ -241,6 +271,33 @@ class UaaTokenStoreTests {
         assertThatThrownBy(() -> store.consumeAuthorizationCode("non-existent")).asInstanceOf(InstanceOfAssertFactories.throwable(InvalidGrantException.class));
     }
 
+    // A code is consumed in the zone that issued it, and only there: another zone neither gets it nor deletes it.
+    @Test
+    void aCodeIsNotConsumedInAnotherZone() {
+        UaaTokenStore storeInZoneA = storeInZone("zone-a");
+        UaaTokenStore storeInZoneB = storeInZone("zone-b");
+        String code = storeInZoneA.createAuthorizationCode(uaaAuthentication);
+
+        Throwable inZoneB = catchThrowable(() -> storeInZoneB.consumeAuthorizationCode(code));
+        Throwable inZoneA = catchThrowable(() -> storeInZoneA.consumeAuthorizationCode(code));
+
+        assertSoftly(softly -> {
+            softly.assertThat(inZoneB).as("consuming the code in the other zone").isInstanceOf(InvalidGrantException.class);
+            softly.assertThat(inZoneA).as("consuming the code in the zone that issued it").isNull();
+        });
+    }
+
+    @Test
+    void aCodeIsConsumedInTheZoneThatIssuedIt() {
+        UaaTokenStore storeInZoneA = storeInZone("zone-a");
+        String code = storeInZoneA.createAuthorizationCode(uaaAuthentication);
+        assertThat(jdbcTemplate.queryForObject("SELECT identity_zone_id FROM oauth_code WHERE code = ?", String.class, code)).isEqualTo("zone-a");
+
+        assertThat(storeInZoneA.consumeAuthorizationCode(code)).isNotNull();
+
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?", Integer.class, code)).isZero();
+    }
+
     @Test
     void cleanUpExpiredTokensBasedOnExpiresField() {
         int count = 10;
@@ -274,16 +331,7 @@ class UaaTokenStoreTests {
 
     @Test
     void expiresAtOnCode() {
-        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.of(Instant.now().minusSeconds(1)), Instant.now(), new byte[0]);
-        assertThat(code.isExpired()).isTrue();
-    }
-
-    @Test
-    void expiresAtOnCreated() {
-        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.empty(), Instant.now(), new byte[0]);
-        assertThat(code.isExpired()).isFalse();
-
-        code = store.createTokenCodeForTesting("code", "userid", "clientid", Optional.empty(), Instant.now().minusMillis(2 * store.getExpirationTime().toMillis()), new byte[0]);
+        UaaTokenStore.TokenCode code = store.createTokenCodeForTesting("code", "userid", "clientid", Instant.now().minusSeconds(1), new byte[0]);
         assertThat(code.isExpired()).isTrue();
     }
 
@@ -329,7 +377,8 @@ class UaaTokenStoreTests {
             } catch (Exception _) {
                 // ignored
             }
-            assertThat(template.queryForObject("SELECT count(*) FROM oauth_code", Integer.class)).isEqualTo(count - 1);
+            // the code of the old store is rejected and stays, the cleanup that the call runs first keeps the recent ones
+            assertThat(template.queryForObject("SELECT count(*) FROM oauth_code", Integer.class)).isEqualTo(count);
         } finally {
             legacyCodeServices = new JdbcAuthorizationCodeServices(dataSource);
         }
@@ -514,6 +563,35 @@ class UaaTokenStoreTests {
             }
 
             return method.invoke(con, args);
+        }
+    }
+
+    private UaaTokenStore storeInZone(String zoneId) {
+        IdentityZoneManager zoneManager = mock(IdentityZoneManager.class);
+        doReturn(zoneId).when(zoneManager).getCurrentIdentityZoneId();
+        return new UaaTokenStore(dataSource, timeService, zoneManager);
+    }
+
+    // A row as the old store wrote it: no expiresat, and a Java serialized authentication.
+    private void insertLegacyCode(String code, byte[] authentication) {
+        jdbcTemplate.update(
+                "insert into oauth_code (code, expiresat, authentication, identity_zone_id) values (?, ?, ?, ?)",
+                new Object[]{code, 0L, new SqlLobValue(authentication), IdentityZone.getUaaZoneId()},
+                new int[]{Types.VARCHAR, Types.NUMERIC, Types.BLOB, Types.VARCHAR}
+        );
+    }
+
+    // Stands for any object in the authentication of a code of the old store: it records that it was deserialized.
+    static class DeserializationMarker implements Serializable {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        static final AtomicBoolean DESERIALIZED = new AtomicBoolean();
+
+        @Serial
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            DESERIALIZED.set(true);
         }
     }
 
