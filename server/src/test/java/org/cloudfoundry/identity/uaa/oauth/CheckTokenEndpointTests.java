@@ -961,6 +961,29 @@ class CheckTokenEndpointTests {
 
     @MethodSource("data")
     @ParameterizedTest
+    void checkTokenIssuedAfterJanuary2038(String signerKey, boolean useOpaque) throws Exception {
+        initCheckTokenEndpointTests(signerKey, useOpaque);
+        long afterJanuary2038 = Instant.parse("2038-02-01T00:00:00Z").toEpochMilli();
+        when(timeService.getCurrentTimeMillis()).thenReturn(afterJanuary2038);
+        approvalStore.revokeApprovalsForUser(userId, IdentityZoneHolder.get().getId());
+        for (String scope : List.of("read", "write")) {
+            approvalStore.addApproval(new Approval()
+                    .setUserId(userId)
+                    .setClientId("client")
+                    .setScope(scope)
+                    .setExpiresAt(new Date(afterJanuary2038 + 30000))
+                    .setStatus(ApprovalStatus.APPROVED)
+                    .setLastUpdatedAt(new Date(afterJanuary2038 - 1000)), IdentityZoneHolder.get().getId());
+        }
+        OAuth2AccessToken accessToken = tokenServices.createAccessToken(authentication);
+
+        Claims result = endpoint.checkToken(accessToken.getValue(), List.of(), request);
+
+        assertThat(result.getIat()).isEqualTo(afterJanuary2038 / 1000);
+    }
+
+    @MethodSource("data")
+    @ParameterizedTest
     void validateIssuedAtIsSmallerThanExpiredAt(String signerKey, boolean useOpaque) throws Exception {
         initCheckTokenEndpointTests(signerKey, useOpaque);
         OAuth2AccessToken accessToken = tokenServices.createAccessToken(authentication);
