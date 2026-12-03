@@ -38,4 +38,14 @@ class ScimUserJsonDeserializerTests {
     void nonObjectApprovalElementIsRejected(String body) {
         assertThatThrownBy(() -> mapper.readValue(body, ScimUser.class)).isInstanceOf(JacksonException.class);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"passwordLastModified\":[1]}",
+            "{\"lastLogonTime\":{\"a\":1}}",
+            "{\"previousLogonTime\":[1],\"userName\":\"x\"}"
+    })
+    void nonScalarTimestampIsRejected(String body) {
+        assertThatThrownBy(() -> mapper.readValue(body, ScimUser.class)).isInstanceOf(JacksonException.class);
+    }
 }
