@@ -7,6 +7,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.util.AccessPattern;
 
 import java.util.Date;
 
@@ -25,19 +26,32 @@ import java.util.Date;
 public class ApprovalsJsonDeserializer extends ValueDeserializer<Approval> {
 
     @Override
+    public Approval getNullValue(DeserializationContext ctxt) {
+        // Jackson bypasses deserialize() for null array entries as well as root nulls.
+        return ctxt.reportInputMismatch(Approval.class, "Expected a JSON object for an approval, not null");
+    }
+
+    @Override
+    public AccessPattern getNullAccessPattern() {
+        return AccessPattern.DYNAMIC;
+    }
+
+    @Override
     public Approval deserialize(JsonParser jp, DeserializationContext ctxt) {
         if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
             throw MismatchedInputException.from(jp, Approval.class, "Expected a JSON object for an approval");
         }
         Approval approval = new Approval();
-        JsonToken token;
-        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+        for (JsonToken token = jp.currentToken() == JsonToken.START_OBJECT ? jp.nextToken() : jp.currentToken();
+                token != JsonToken.END_OBJECT; token = jp.nextToken()) {
             if (token == null) {
                 throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
             }
             if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
-                jp.nextToken();
+                if (jp.nextToken() == null) {
+                    throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
+                }
                 if ("userId".equalsIgnoreCase(fieldName)) {
                     approval.setUserId(jp.readValueAs(String.class));
                 } else if ("clientId".equalsIgnoreCase(fieldName)) {

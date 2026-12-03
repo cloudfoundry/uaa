@@ -5,9 +5,9 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.deser.std.StdDeserializer;
+import tools.jackson.databind.util.AccessPattern;
 import org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils;
 import org.cloudfoundry.identity.uaa.oauth.token.CompositeToken;
-import tools.jackson.core.exc.StreamReadException;
 
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -21,6 +21,13 @@ import java.util.TreeSet;
  * The class was taken over from the legacy project with minor refactorings
  * based on sonar.
  *
+ * When present, scope must be a space-delimited JSON string or an array of strings.
+ * Other JSON types, including explicit null, are rejected.
+ * The expires_in field accepts integer seconds and legacy integer strings;
+ * invalid values and values that overflow the expiration timestamp are rejected.
+ * JSON null in string token fields is treated as absent, not as the string "null".
+ * A root JSON null is rejected because a token response must be an object.
+ *
  * Scope: OAuth2 client
  */
 public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth2AccessToken> {
@@ -31,6 +38,16 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
 
     public OAuth2AccessTokenJackson2Deserializer() {
         super(OAuth2AccessToken.class);
+    }
+
+    @Override
+    public OAuth2AccessToken getNullValue(DeserializationContext ctxt) {
+        return ctxt.reportInputMismatch(handledType(), "Expected a JSON object for an access token, not null");
+    }
+
+    @Override
+    public AccessPattern getNullAccessPattern() {
+        return AccessPattern.DYNAMIC;
     }
 
     @Override
@@ -46,8 +63,8 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
         Set<String> scope = null;
         Map<String, Object> additionalInformation = new LinkedHashMap<>();
 
-        JsonToken token;
-        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+        for (JsonToken token = jp.currentToken() == JsonToken.START_OBJECT ? jp.nextToken() : jp.currentToken();
+                token != JsonToken.END_OBJECT; token = jp.nextToken()) {
             if (token == null) {
                 throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Unexpected end of input in access token");
             }
@@ -59,23 +76,20 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
             if (valueToken.isStructStart() && isScalarField(name)) {
                 throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a scalar value for " + name);
             }
-            if (OAuth2AccessToken.SCOPE.equals(name) && valueToken == JsonToken.START_OBJECT) {
+            if (OAuth2AccessToken.SCOPE.equals(name)
+                    && valueToken != JsonToken.VALUE_STRING && valueToken != JsonToken.START_ARRAY) {
                 throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a string or array for scope");
             }
             if (OAuth2AccessToken.ACCESS_TOKEN.equals(name)) {
-                tokenValue = jp.getString();
+                tokenValue = parseStringField(jp, name);
             } else if (CompositeToken.ID_TOKEN.equals(name)) {
-                idTokenValue = jp.getString();
+                idTokenValue = parseStringField(jp, name);
             } else if (OAuth2AccessToken.TOKEN_TYPE.equals(name)) {
-                tokenType = jp.getString();
+                tokenType = parseStringField(jp, name);
             } else if (OAuth2AccessToken.REFRESH_TOKEN.equals(name)) {
-                refreshToken = jp.getString();
+                refreshToken = parseStringField(jp, name);
             } else if (OAuth2AccessToken.EXPIRES_IN.equals(name)) {
-                try {
-                    expiresIn = jp.getLongValue();
-                } catch (StreamReadException _) {
-                    expiresIn = Long.valueOf(jp.getString());
-                }
+                expiresIn = parseExpiresIn(jp);
             } else if (OAuth2AccessToken.SCOPE.equals(name)) {
                 scope = parseScope(jp);
             } else {
@@ -87,7 +101,11 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
         accessToken.setIdTokenValue(idTokenValue);
         accessToken.setTokenType(tokenType);
         if (expiresIn != null && expiresIn != 0) {
-            accessToken.setExpiration(new Date(System.currentTimeMillis() + (expiresIn * 1000)));
+            try {
+                accessToken.setExpiration(new Date(Math.addExact(System.currentTimeMillis(), Math.multiplyExact(expiresIn, 1000))));
+            } catch (ArithmeticException _) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "expires_in overflows the expiration timestamp");
+            }
         }
         if (refreshToken != null) {
             accessToken.setRefreshToken(new DefaultOAuth2RefreshToken(refreshToken));
@@ -96,6 +114,30 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
         accessToken.setAdditionalInformation(additionalInformation);
 
         return accessToken;
+    }
+
+    private static String parseStringField(JsonParser jp, String name) {
+        if (jp.currentToken() == JsonToken.VALUE_NULL) {
+            return null;
+        }
+        if (jp.currentToken() != JsonToken.VALUE_STRING) {
+            throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected a string value for " + name);
+        }
+        return jp.getString();
+    }
+
+    private static long parseExpiresIn(JsonParser jp) {
+        if (jp.currentToken() == JsonToken.VALUE_NUMBER_INT) {
+            return jp.getLongValue();
+        }
+        if (jp.currentToken() == JsonToken.VALUE_STRING) {
+            try {
+                return Long.parseLong(jp.getString());
+            } catch (NumberFormatException _) {
+                throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected integer seconds for expires_in");
+            }
+        }
+        throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected integer seconds for expires_in");
     }
 
     private static boolean isScalarField(String name) {
@@ -115,8 +157,8 @@ public class OAuth2AccessTokenJackson2Deserializer extends StdDeserializer<OAuth
                 if (token == null) {
                     throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Unexpected end of input in scope");
                 }
-                if (token.isStructStart()) {
-                    throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected scalar entries in scope");
+                if (token != JsonToken.VALUE_STRING) {
+                    throw MismatchedInputException.from(jp, OAuth2AccessToken.class, "Expected string entries in scope");
                 }
                 scope.add(jp.getValueAsString());
             }

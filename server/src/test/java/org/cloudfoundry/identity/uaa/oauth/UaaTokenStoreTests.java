@@ -12,6 +12,7 @@ import org.cloudfoundry.identity.uaa.oauth.common.util.OAuth2Utils;
 import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2Authentication;
 import org.cloudfoundry.identity.uaa.oauth.provider.TokenRequest;
 import org.cloudfoundry.identity.uaa.oauth.provider.code.JdbcAuthorizationCodeServices;
+import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.util.TimeService;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.util.UaaStringUtils;
@@ -20,8 +21,15 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManagerImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.support.SqlLobValue;
@@ -31,6 +39,8 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 
 import javax.sql.DataSource;
 import java.io.ByteArrayOutputStream;
@@ -43,6 +53,7 @@ import java.io.Serializable;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Types;
@@ -57,6 +68,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -141,6 +153,205 @@ class UaaTokenStoreTests {
 
         assertThat(userAuthentication.getExternalGroups())
                 .containsExactlyInAnyOrder("group1", "group2", "group3");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"first, object", "last, object", "first, array", "last, array"})
+    void consumesStoredJsonWithoutChangingAuthentication(String placement, String shape) throws IOException {
+        // A fixed wire fixture, independent of the current UaaAuthentication serializer.
+        String json = new ClassPathResource("org/cloudfoundry/identity/uaa/oauth/stored-uaa-authentication.json")
+                .getContentAsString(StandardCharsets.UTF_8).strip();
+        String nested = """
+                {"principal":{"id":"userid","zoneId":"other-zone"},"authorities":["uaa.admin"],
+                 "authenticated":false,"authenticationMethods":[],"idpIdToken":"replacement"}
+                """.strip();
+        String extension = "\"future\":" + ("array".equals(shape) ? "[" + nested + "]" : nested);
+        String body = "first".equals(placement)
+                ? "{" + extension + "," + json.substring(1)
+                : json.substring(0, json.length() - 1) + "," + extension + "}";
+        insertStoredJsonCode(body);
+
+        UaaTokenStore zoneStore = storeInZone("zone-a");
+        OAuth2Authentication result = zoneStore.consumeAuthorizationCode("stored-json-code");
+        UaaAuthentication authentication = (UaaAuthentication) result.getUserAuthentication();
+
+        // UaaPrincipal.equals only compares IDs; assert the remaining identity fields explicitly.
+        assertThat(authentication.getPrincipal())
+                .returns("userid", UaaPrincipal::getId)
+                .returns("username", UaaPrincipal::getName)
+                .returns("username@test.org", UaaPrincipal::getEmail)
+                .returns("uaa", UaaPrincipal::getOrigin)
+                .returns(null, UaaPrincipal::getExternalId)
+                .returns("zone-a", UaaPrincipal::getZoneId);
+        assertThat(authentication.getAuthorities()).extracting(GrantedAuthority::getAuthority)
+                .containsExactlyInAnyOrder("openid", "uaa.user");
+        assertThat(authentication.getUaaAuthenticationDetails())
+                .returns("clientid", UaaAuthenticationDetails::getClientId)
+                .returns("127.0.0.1", UaaAuthenticationDetails::getOrigin)
+                .returns("session-id", UaaAuthenticationDetails::getSessionId)
+                .returns(false, UaaAuthenticationDetails::isAddNew);
+        assertThat(authentication)
+                .returns(true, UaaAuthentication::isAuthenticated)
+                .returns(1485314434675L, UaaAuthentication::getAuthenticatedTime)
+                .returns(4102444800000L, UaaAuthentication::getExpiresAt)
+                .returns(1485305759366L, UaaAuthentication::getLastLoginSuccessTime)
+                .returns("id-token", UaaAuthentication::getIdpIdToken);
+        assertThat(authentication.getExternalGroups()).containsExactly("external-group");
+        assertThat(authentication.getAuthenticationMethods()).containsExactlyInAnyOrder("pwd", "mfa");
+        assertThat(authentication.getAuthContextClassRef()).containsExactly("test:uri");
+        assertThat(authentication.getUserAttributesAsMap())
+                .containsExactlyEntriesOf(Map.of("department", List.of("engineering", "platform")));
+        assertThat(result.getOAuth2Request().getClientId()).isEqualTo("clientid");
+        assertThat(result.getOAuth2Request().getScope()).containsExactly("openid");
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?",
+                Integer.class, "stored-json-code")).isZero();
+        assertThatThrownBy(() -> zoneStore.consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "{\"authenticated\":true}", "{\"principal\":[]}", "null", " \nnull\t"})
+    void malformedStoredAuthenticationIsRejected(String json) {
+        insertStoredJsonCode(json);
+
+        assertThatThrownBy(() -> storeInZone("zone-a").consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class)
+                .hasMessage("Invalid authorization code")
+                .hasCauseInstanceOf(JsonUtils.JsonUtilException.class)
+                .hasRootCauseInstanceOf(JacksonException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?",
+                Integer.class, "stored-json-code")).isZero();
+    }
+
+    @ParameterizedTest(name = "[{index}] field={0}, JSON={1}")
+    @MethodSource("invalidStoredRequestFields")
+    void invalidStoredRequestStructureIsRejected(String field, String json) {
+        Map<String, Object> stored = JsonUtils.readValue(UAA_AUTHENTICATION_DATA_OLD_STYLE, new TypeReference<>() {});
+        if (json == null) {
+            stored.remove(field);
+        } else {
+            stored.put(field, JsonUtils.readValue(json, Object.class));
+        }
+        insertStoredJsonCode(stored);
+        UaaTokenStore zoneStore = storeInZone("zone-a");
+
+        assertThatThrownBy(() -> zoneStore.consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class)
+                .hasMessage("Invalid authorization code");
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?",
+                Integer.class, "stored-json-code")).isZero();
+        assertThatThrownBy(() -> zoneStore.consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class);
+    }
+
+    private static Stream<Arguments> invalidStoredRequestFields() {
+        Stream<Arguments> missingOrNull = Stream.of(
+                        UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, UaaTokenStore.OAUTH2_REQUEST_CLIENT_ID,
+                        UaaTokenStore.OAUTH2_REQUEST_AUTHORITIES, UaaTokenStore.OAUTH2_REQUEST_APPROVED,
+                        UaaTokenStore.OAUTH2_REQUEST_SCOPE, UaaTokenStore.OAUTH2_REQUEST_RESOURCE_IDS,
+                        UaaTokenStore.OAUTH2_REQUEST_RESPONSE_TYPES, UaaTokenStore.USER_AUTHENTICATION_AUTHORITIES,
+                        UaaTokenStore.USER_AUTHENTICATION_UAA_PRINCIPAL)
+                .flatMap(field -> Stream.of(Arguments.of(field, null), Arguments.of(field, "null")));
+        Stream<Arguments> invalidArrays = Stream.of(
+                        UaaTokenStore.OAUTH2_REQUEST_AUTHORITIES, UaaTokenStore.OAUTH2_REQUEST_SCOPE,
+                        UaaTokenStore.OAUTH2_REQUEST_RESOURCE_IDS, UaaTokenStore.OAUTH2_REQUEST_RESPONSE_TYPES,
+                        UaaTokenStore.USER_AUTHENTICATION_AUTHORITIES)
+                .flatMap(field -> Stream.of("123", "true", "\"openid\"", "{}", "[null]", "[123]", "[true]",
+                                "[{}]", "[[\"nested\"]]", "[\"openid\",123]")
+                        .map(json -> Arguments.of(field, json)));
+        Stream<Arguments> invalidValues = Stream.of(
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_APPROVED, "\"true\""),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_APPROVED, "1"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_APPROVED, "[]"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_CLIENT_ID, "123"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_CLIENT_ID, "{}"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_CLIENT_ID, "\"\""),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_CLIENT_ID, "\" \""),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_REDIRECT_URI, "123"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_REDIRECT_URI, "[]"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, "[]"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, "\"invalid\""),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, "{\"response_type\":123}"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, "{\"response_type\":null}"),
+                Arguments.of(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, "{\"scope\":[\"openid\"]}"));
+        return Stream.of(missingOrNull, invalidArrays, invalidValues).flatMap(stream -> stream);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void emptyRequestCollectionsAndOptionalRedirectRemainSupported(boolean omitRedirect) {
+        Map<String, Object> stored = JsonUtils.readValue(UAA_AUTHENTICATION_DATA_OLD_STYLE, new TypeReference<>() {});
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_PARAMETERS, Map.of());
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_AUTHORITIES, List.of());
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_APPROVED, false);
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_SCOPE, List.of());
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_RESOURCE_IDS, List.of());
+        stored.put(UaaTokenStore.OAUTH2_REQUEST_RESPONSE_TYPES, List.of());
+        stored.put(UaaTokenStore.USER_AUTHENTICATION_AUTHORITIES, List.of());
+        stored.put("future", Map.of("nested", List.of(1)));
+        if (omitRedirect) {
+            stored.remove(UaaTokenStore.OAUTH2_REQUEST_REDIRECT_URI);
+        }
+        insertStoredJsonCode(stored);
+
+        OAuth2Authentication result = storeInZone("zone-a").consumeAuthorizationCode("stored-json-code");
+        var request = result.getOAuth2Request();
+        assertThat(request.getClientId()).isEqualTo("clientid");
+        assertThat(request.isApproved()).isFalse();
+        assertThat(request.getRedirectUri()).isNull();
+        assertThat(request.getRequestParameters()).isEmpty();
+        assertThat(request.getAuthorities()).isEmpty();
+        assertThat(request.getScope()).isEmpty();
+        assertThat(request.getResourceIds()).isEmpty();
+        assertThat(request.getResponseTypes()).isEmpty();
+        assertThat(result.getUserAuthentication().getAuthorities()).isEmpty();
+        assertThat(result.isClientOnly()).isFalse();
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidStoredUserData")
+    void presentButInvalidUserDataCannotBecomeClientOnly(String field, Object value) {
+        insertStoredJsonCode(field, value);
+
+        assertThatThrownBy(() -> storeInZone("zone-a").consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ?",
+                Integer.class, "stored-json-code")).isZero();
+    }
+
+    private static Stream<Arguments> invalidStoredUserData() {
+        return Stream.of(UaaTokenStore.USER_AUTHENTICATION_UAA_AUTHENTICATION, UaaTokenStore.USER_AUTHENTICATION_UAA_PRINCIPAL)
+                .flatMap(field -> Stream.of(null, "", " \t\n", false, Map.of("id", "userid"))
+                        .map(value -> Arguments.of(field, value)));
+    }
+
+    @Test
+    void rootNullLegacyPrincipalIsRejected() {
+        insertStoredJsonCode(UaaTokenStore.USER_AUTHENTICATION_UAA_PRINCIPAL, "null");
+
+        assertThatThrownBy(() -> storeInZone("zone-a").consumeAuthorizationCode("stored-json-code"))
+                .isInstanceOf(InvalidGrantException.class);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    void invalidUaaAuthenticationDoesNotFallBackToLegacyPrincipal(String value) {
+        Map<String, Object> stored = JsonUtils.readValue(UAA_AUTHENTICATION_DATA_OLD_STYLE, new TypeReference<>() {});
+        stored.put(UaaTokenStore.USER_AUTHENTICATION_UAA_AUTHENTICATION, value);
+
+        assertThatThrownBy(() -> store.deserializeOauth2Authentication(JsonUtils.writeValueAsBytes(stored)))
+                .isInstanceOf(InvalidGrantException.class);
+    }
+
+    @Test
+    void absentUserDataStillAllowsClientOnlyAuthentication() {
+        String code = store.createAuthorizationCode(clientAuthentication);
+        OAuth2Authentication result = store.consumeAuthorizationCode(code);
+
+        assertThat(result.isClientOnly()).isTrue();
+        assertThat(result.getUserAuthentication()).isNull();
+        assertThat(result.getPrincipal()).isEqualTo(clientAuthentication.getPrincipal());
+        assertThat(result.getAuthorities()).containsExactlyElementsOf(clientAuthentication.getAuthorities());
     }
 
     // A code of the old store is a row without expiresat, with a Java serialized authentication. It is not redeemed, and
@@ -570,6 +781,28 @@ class UaaTokenStoreTests {
         IdentityZoneManager zoneManager = mock(IdentityZoneManager.class);
         doReturn(zoneId).when(zoneManager).getCurrentIdentityZoneId();
         return new UaaTokenStore(dataSource, timeService, zoneManager);
+    }
+
+    private void insertStoredJsonCode(String authentication) {
+        insertStoredJsonCode(UaaTokenStore.USER_AUTHENTICATION_UAA_AUTHENTICATION, authentication);
+    }
+
+    private void insertStoredJsonCode(String field, Object value) {
+        Map<String, Object> stored = JsonUtils.readValue(UAA_AUTHENTICATION_DATA_OLD_STYLE, new TypeReference<>() {});
+        stored.remove(UaaTokenStore.USER_AUTHENTICATION_UAA_PRINCIPAL);
+        stored.remove(UaaTokenStore.USER_AUTHENTICATION_AUTHORITIES);
+        stored.put(field, value);
+        insertStoredJsonCode(stored);
+    }
+
+    private void insertStoredJsonCode(Map<String, Object> stored) {
+        jdbcTemplate.update(
+                "insert into oauth_code (code, user_id, client_id, expiresat, authentication, identity_zone_id) values (?, ?, ?, ?, ?, ?)",
+                new Object[]{"stored-json-code", "userid", "clientid",
+                        timeService.getCurrentInstant().plus(UaaTokenStore.DEFAULT_EXPIRATION_TIME).toEpochMilli(),
+                        new SqlLobValue(JsonUtils.writeValueAsBytes(stored)), "zone-a"},
+                new int[]{Types.VARCHAR, Types.VARCHAR, Types.VARCHAR, Types.NUMERIC, Types.BLOB, Types.VARCHAR}
+        );
     }
 
     // A row as the old store wrote it: no expiresat, and a Java serialized authentication.

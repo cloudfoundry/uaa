@@ -211,6 +211,30 @@ _Response Fields_
 
 <%= render('TokenEndpointDocs/getTokenUsingAuthCodeGrantWithClientAssertion/response-fields.md') %>
 
+### Invalid Stored Authorization Code
+
+If an authorization code's stored JSON cannot be parsed or fails deserialization validation, `/oauth/token` returns
+HTTP 400 with `error` set to `invalid_grant` and the generic description `Invalid authorization code`.
+This includes missing required request fields, such as `oauth2Request.approved`, and invalid field types or collection entries.
+The response does not include stored authentication data or parser details. The failed code is consumed;
+obtain a new authorization code rather than retrying the same code.
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/http-request.md') %>
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/http-response.md') %>
+
+_Request Parameters_
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/form-parameters.md') %>
+
+_Response Fields_
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/response-fields.md') %>
+
+The same response is returned for a stored JSON object missing the required approval flag:
+
+<%= render('TokenEndpointDocs/incompleteStoredAuthorizationCode/http-request.md') %>
+<%= render('TokenEndpointDocs/incompleteStoredAuthorizationCode/http-response.md') %>
+
 ## Client Credentials Grant
 
 ### Form Authentication
@@ -1688,9 +1712,56 @@ _Error Codes_
 | 422        | Unprocessable Entity - Invalid config                                 |
 
 
+# Approval Updates
+
+`PUT /approvals` and `PUT /approvals/{clientId}` require a user access token with `oauth.approvals` scope.
+The request body is a non-null array of approval objects. A root JSON `null` or a null entry, including one after
+valid entries, is rejected with HTTP 400 before existing approvals are revoked or new approvals are stored.
+An empty array is valid and revokes the caller's approvals for the selected endpoint.
+
+## Null Approval Body
+
+<%= render('ApprovalsEndpointDocs/null_approval_body_all/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_body_all/http-response.md') %>
+
+The client-specific endpoint also rejects a root JSON `null`:
+
+<%= render('ApprovalsEndpointDocs/null_approval_body_client/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_body_client/http-response.md') %>
+
+## Invalid Approval Array
+
+<%= render('ApprovalsEndpointDocs/null_approval_all/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_all/http-response.md') %>
+
+_Request Headers_
+
+<%= render('ApprovalsEndpointDocs/null_approval_all/request-headers.md') %>
+
+## Invalid Client Approval Array
+
+<%= render('ApprovalsEndpointDocs/null_approval_client/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_client/http-response.md') %>
+
 # Users
 
 Users can be queried, created and updated via the `/Users` endpoint.
+
+Create, update, and patch request bodies must be JSON objects. A root JSON `null` is rejected with HTTP 400
+during JSON binding.
+
+For create, update, and patch requests, explicitly null `active` or `verified` fields are rejected with HTTP 400.
+When present, `emails`, `groups`, and `approvals` must be non-null arrays containing non-null objects.
+Empty arrays are accepted by JSON binding; endpoint validation still applies, such as requiring an email on creation.
+
+## Null Request Bodies
+
+<%= render('ScimUserEndpointDocs/root_null_user_create/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_create/http-response.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_update/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_update/http-response.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_patch/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_patch/http-response.md') %>
 
 ## Get
 
@@ -1847,6 +1918,11 @@ _Request Fields_
 _Response Fields_
 
 <%= render('ScimUserEndpointDocs/update_user/response-fields.md') %>
+
+An explicitly null flag is rejected during JSON binding:
+
+<%= render('ScimUserEndpointDocs/update_user_rejects_null_flag/http-request.md') %>
+<%= render('ScimUserEndpointDocs/update_user_rejects_null_flag/http-response.md') %>
 
 _Error Codes_
 

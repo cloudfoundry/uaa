@@ -7,13 +7,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.util.TokenBuffer;
 
 import java.util.Date;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,6 +36,61 @@ class OAuth2AccessTokenJackson2DeserializerTests extends BaseOAuth2AccessTokenJa
     @BeforeEach
     void createObjectMapper() {
         mapper = new JsonMapper();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = JsonToken.class, names = {"START_OBJECT", "PROPERTY_NAME"})
+    void readsFirstPropertyAtSupportedParserPositions(JsonToken startToken) {
+        try (JsonParser parser = mapper.createParser("{\"access_token\":\"t\",\"scope\":\"read write\"}")) {
+            parser.nextToken();
+            if (startToken == JsonToken.PROPERTY_NAME) {
+                parser.nextToken();
+            }
+            OAuth2AccessToken token = mapper.readValue(parser, OAuth2AccessToken.class);
+            assertThat(token.getValue()).isEqualTo("t");
+            assertThat(token.getScope()).containsExactlyInAnyOrder("read", "write");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"10", "\"10\""})
+    void numericAndLegacyStringExpiresInSetExpiration(String expiresIn) {
+        long before = System.currentTimeMillis();
+        OAuth2AccessToken token = mapper.readValue(
+                "{\"access_token\":\"t\",\"expires_in\":" + expiresIn + "}", OAuth2AccessToken.class);
+        long after = System.currentTimeMillis();
+        assertThat(token.getExpiration()).isNotNull();
+        assertThat(token.getExpiration().getTime()).isBetween(before + 10_000, after + 10_000);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"invalid\"", "\"\"", "\"1.5\"", "true", "false", "null", "1.5",
+            "9223372036854775808", "\"9223372036854775808\"",
+            "9223372036854775807", "9223372036854775", "-9223372036854775808"
+    })
+    void invalidExpiresInIsRejectedAsJacksonInputError(String expiresIn) {
+        assertThatThrownBy(() -> mapper.readValue(
+                "{\"access_token\":\"t\",\"expires_in\":" + expiresIn + "}", OAuth2AccessToken.class))
+                .isInstanceOf(JacksonException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "\"0\""})
+    void zeroExpiresInKeepsLegacyNonExpiringBehavior(String expiresIn) {
+        OAuth2AccessToken token = mapper.readValue(
+                "{\"access_token\":\"t\",\"expires_in\":" + expiresIn + "}", OAuth2AccessToken.class);
+        assertThat(token.getExpiration()).isNull();
+        assertThat(token.isExpired()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-10", "\"-10\""})
+    void negativeExpiresInKeepsLegacyExpiredBehavior(String expiresIn) {
+        OAuth2AccessToken token = mapper.readValue(
+                "{\"access_token\":\"t\",\"expires_in\":" + expiresIn + "}", OAuth2AccessToken.class);
+        assertThat(token.getExpiration()).isNotNull();
+        assertThat(token.isExpired()).isTrue();
     }
 
     @Test
@@ -138,22 +198,62 @@ class OAuth2AccessTokenJackson2DeserializerTests extends BaseOAuth2AccessTokenJa
             "{\"access_token\":{\"a\":1}}",
             "{\"id_token\":{}}",
             "{\"token_type\":[]}",
-            "{\"expires_in\":[1]}",
-            "{\"scope\":[[1]]}",
-            "{\"scope\":[{}]}"
+            "{\"expires_in\":[1]}"
     })
     void containerValueOfScalarFieldIsRejected(String body) {
         assertThatThrownBy(() -> mapper.readValue(body, OAuth2AccessToken.class)).isInstanceOf(JacksonException.class);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{\"scope\":{}}", "{\"scope\":{\"name\":\"read\"}}"})
-    void objectScopeIsRejectedWithoutRelyingOnTrailingTokenValidation(String body) {
+    @ValueSource(strings = {
+            "{\"scope\":[null]}",
+            "{\"scope\":[123]}",
+            "{\"scope\":[1.5]}",
+            "{\"scope\":[true]}",
+            "{\"scope\":[false]}",
+            "{\"scope\":[[1]]}",
+            "{\"scope\":[{}]}",
+            "{\"scope\":[\"read\",null,\"write\"]}"
+    })
+    void nonStringScopeArrayEntryIsRejected(String body) {
+        assertThatThrownBy(() -> mapper.readValue(body, OAuth2AccessToken.class))
+                .isInstanceOf(MismatchedInputException.class);
+    }
+
+    @Test
+    void emptyScopeArrayIsAccepted() {
+        OAuth2AccessToken token = mapper.readValue("{\"scope\":[],\"access_token\":\"t\"}", OAuth2AccessToken.class);
+        assertThat(token.getScope()).isEmpty();
+        assertThat(token.getValue()).isEqualTo("t");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"scope\":[\"123\",\"true\"],\"access_token\":\"t\"}",
+            "{\"scope\":\"123 true\",\"access_token\":\"t\"}"
+    })
+    void stringScopeNamesResemblingNumbersAndBooleansAreAccepted(String body) {
+        OAuth2AccessToken token = mapper.readValue(body, OAuth2AccessToken.class);
+        assertThat(token.getScope()).containsExactlyInAnyOrder("123", "true");
+        assertThat(token.getValue()).isEqualTo("t");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"scope\":{}}",
+            "{\"scope\":{\"name\":\"read\"}}",
+            "{\"scope\":123}",
+            "{\"scope\":1.5}",
+            "{\"scope\":true}",
+            "{\"scope\":false}",
+            "{\"scope\":null}"
+    })
+    void invalidScopeTypeIsRejectedWithoutTrailingTokenValidation(String body) {
         ObjectMapper withoutTrailingTokenValidation = JsonMapper.builder()
                 .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .build();
         assertThatThrownBy(() -> withoutTrailingTokenValidation.readValue(body, OAuth2AccessToken.class))
-                .isInstanceOf(JacksonException.class);
+                .isInstanceOf(MismatchedInputException.class);
     }
 
     @Test
@@ -162,7 +262,25 @@ class OAuth2AccessTokenJackson2DeserializerTests extends BaseOAuth2AccessTokenJa
                 "{\"x\":{\"a\":{\"b\":[1]}},\"access_token\":\"t\",\"token_type\":\"bearer\"}", OAuth2AccessToken.class);
         assertThat(token.getValue()).isEqualTo("t");
         assertThat(token.getTokenType()).isEqualTo("bearer");
-        assertThat(token.getAdditionalInformation()).containsKey("x");
+        assertThat(token.getAdditionalInformation()).containsExactlyEntriesOf(Map.of("x", Map.of("a", Map.of("b", List.of(1)))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void endOfInputInsideObjectIsRejected(boolean includeValue) {
+        assertThatThrownBy(() -> {
+            try (TokenBuffer buffer = TokenBuffer.forGeneration()) {
+                buffer.writeStartObject();
+                buffer.writeName("access_token");
+                if (includeValue) {
+                    buffer.writeString("t");
+                }
+                try (JsonParser parser = buffer.asParser()) {
+                    parser.nextToken();
+                    new OAuth2AccessTokenJackson2Deserializer().deserialize(parser, null);
+                }
+            }
+        }).isInstanceOf(JacksonException.class).hasMessageContaining("Unexpected end of input");
     }
 
     @Test

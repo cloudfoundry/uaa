@@ -24,13 +24,25 @@ import org.cloudfoundry.identity.uaa.impl.JsonDateDeserializer;
 import org.cloudfoundry.identity.uaa.scim.ScimMeta;
 import org.cloudfoundry.identity.uaa.scim.ScimUser;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.util.AccessPattern;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 
 public class ScimUserJsonDeserializer extends ValueDeserializer<ScimUser> {
+    @Override
+    public ScimUser getNullValue(DeserializationContext ctxt) {
+        return ctxt.reportInputMismatch(ScimUser.class, "Expected a JSON object for a SCIM user, not null");
+    }
+
+    @Override
+    public AccessPattern getNullAccessPattern() {
+        return AccessPattern.DYNAMIC;
+    }
+
     @Override
     public ScimUser deserialize(JsonParser jp, DeserializationContext ctxt) {
         if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
@@ -38,14 +50,16 @@ public class ScimUserJsonDeserializer extends ValueDeserializer<ScimUser> {
         }
         ScimUser user = new ScimUser();
         user.markActiveAndVerifiedUnspecified();
-        JsonToken token;
-        while ((token = jp.nextToken()) != JsonToken.END_OBJECT) {
+        for (JsonToken token = jp.currentToken() == JsonToken.START_OBJECT ? jp.nextToken() : jp.currentToken();
+                token != JsonToken.END_OBJECT; token = jp.nextToken()) {
             if (token == null) {
                 throw MismatchedInputException.from(jp, ScimUser.class, "Unexpected end of input in SCIM user");
             }
             if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
-                jp.nextToken();
+                if (jp.nextToken() == null) {
+                    throw MismatchedInputException.from(jp, ScimUser.class, "Unexpected end of input in SCIM user");
+                }
 
                 if ("id".equalsIgnoreCase(fieldName)) {
                     user.setId(jp.readValueAs(String.class));
@@ -83,15 +97,15 @@ public class ScimUserJsonDeserializer extends ValueDeserializer<ScimUser> {
                 } else if ("locale".equalsIgnoreCase(fieldName)) {
                     user.setLocale(jp.readValueAs(String.class));
                 } else if ("emails".equalsIgnoreCase(fieldName)) {
-                    user.setEmails(Arrays.asList(jp.readValueAs(ScimUser.Email[].class)));
+                    user.setEmails(readNonNullList(jp, ScimUser.Email[].class));
                 } else if ("groups".equalsIgnoreCase(fieldName)) {
-                    user.setGroups(Arrays.asList(jp.readValueAs(ScimUser.Group[].class)));
+                    user.setGroups(readNonNullList(jp, ScimUser.Group[].class));
                 } else if ("displayName".equalsIgnoreCase(fieldName)) {
                     user.setDisplayName(jp.readValueAs(String.class));
                 } else if ("active".equalsIgnoreCase(fieldName)) {
-                    user.setActive(jp.readValueAs(Boolean.class));
+                    user.setActive(readNonNullValue(jp, Boolean.class));
                 } else if ("verified".equalsIgnoreCase(fieldName)) {
-                    user.setVerified(jp.readValueAs(Boolean.class));
+                    user.setVerified(readNonNullValue(jp, Boolean.class));
                 } else if (OriginKeys.ORIGIN.equalsIgnoreCase(fieldName)) {
                     user.setOrigin(jp.readValueAs(String.class));
                 } else if ("zoneId".equalsIgnoreCase(fieldName)) {
@@ -108,7 +122,7 @@ public class ScimUserJsonDeserializer extends ValueDeserializer<ScimUser> {
                         user.setPasswordLastModified(JsonDateDeserializer.getDate(jp.getValueAsString(), jp));
                     }
                 } else if ("approvals".equalsIgnoreCase(fieldName)) {
-                    user.setApprovals(new HashSet<>(Arrays.asList(jp.readValueAs(Approval[].class))));
+                    user.setApprovals(new HashSet<>(readNonNullList(jp, Approval[].class)));
                 } else if ("lastLogonTime".equalsIgnoreCase(fieldName)) {
                     requireScalar(jp, "lastLogonTime");
                     if (jp.getValueAsString() != null) {
@@ -126,6 +140,26 @@ public class ScimUserJsonDeserializer extends ValueDeserializer<ScimUser> {
             }
         }
         return user;
+    }
+
+    private static <T> T readNonNullValue(JsonParser jp, Class<T> valueType) {
+        String fieldName = jp.currentName();
+        T value = jp.readValueAs(valueType);
+        if (value == null) {
+            throw MismatchedInputException.from(jp, ScimUser.class, "Expected a non-null value for " + fieldName);
+        }
+        return value;
+    }
+
+    private static <T> List<T> readNonNullList(JsonParser jp, Class<T[]> arrayType) {
+        String fieldName = jp.currentName();
+        T[] values = readNonNullValue(jp, arrayType);
+        for (T value : values) {
+            if (value == null) {
+                throw MismatchedInputException.from(jp, ScimUser.class, "Expected non-null entries in " + fieldName);
+            }
+        }
+        return Arrays.asList(values);
     }
 
     private static void requireScalar(JsonParser jp, String fieldName) {
