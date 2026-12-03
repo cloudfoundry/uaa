@@ -959,12 +959,12 @@ value.
 The cf CLI sends `login_hint` in the query string of the `POST` to `/oauth/token` when a user logs in with an origin
 (`cf login --origin`). Keep the setting `true` while such logins are in use.
 
-A URL is recorded by every system that logs requests. gorouter logs the query string of `GET` requests unless
+URLs can be recorded by proxies and other systems that log requests. gorouter logs the query string of `GET` requests unless
 `router.redact_query_parameters` is `hash` or `all`, and that setting acts on `GET` requests only: the query string of
 any other method is always logged.
 
-The setting does not apply to the `access_token` request parameter, which the protected endpoints accept when there is
-no `Authorization` header. That parameter is deprecated, see the note in [UAA-APIs.rst](UAA-APIs.rst).
+The setting does not apply to the `access_token` request parameter, which the protected endpoints accept when no bearer
+token is found in the `Authorization` header. That parameter is deprecated, see the note in [UAA-APIs.rst](UAA-APIs.rst).
 
 [Back to table](#jwt-token-policy)
 

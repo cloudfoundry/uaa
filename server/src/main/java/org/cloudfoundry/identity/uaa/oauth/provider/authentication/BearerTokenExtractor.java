@@ -45,7 +45,8 @@ public class BearerTokenExtractor implements TokenExtractor {
                 request.setAttribute(OAuth2AuthenticationDetails.ACCESS_TOKEN_TYPE, OAuth2AccessToken.BEARER_TYPE);
                 // a URL is recorded by every system that logs requests: name the request, never the token
                 logger.warn("Bearer token in the " + OAuth2AccessToken.ACCESS_TOKEN + " request parameter on "
-                        + request.getMethod() + " " + UaaStringUtils.getCleanedUserControlString(request.getRequestURI())
+                        + UaaStringUtils.getCleanedUserControlString(request.getMethod()) + " "
+                        + UaaStringUtils.getCleanedUserControlString(request.getRequestURI())
                         + ". This is deprecated: send the token in the Authorization header.");
             }
         }

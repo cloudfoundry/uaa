@@ -46,7 +46,8 @@ public final class UaaStringUtils {
     public static final String UTF_8 = "UTF-8";
 
     private static final Pattern CAML_PATTERN = Pattern.compile("([a-z])([A-Z])");
-    private static final Pattern CTRL_PATTERN = Pattern.compile("[\n\r\t]");
+    // Unicode line and paragraph separators are outside the \p{C} category.
+    private static final Pattern CTRL_PATTERN = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}]");
     private static final Pattern ALL_CTRL_PATTERN = Pattern.compile("\\p{C}");
 
     public static final String EMPTY_STRING = "";
@@ -387,14 +388,24 @@ public final class UaaStringUtils {
         return result.substring(1, result.length() - 1);
     }
 
+    /**
+     * Replaces characters in Unicode category C (Other), including control and format characters,
+     * as well as Unicode line and paragraph separators, with the supplied replacement.
+     *
+     * @return the cleaned input, or {@code null} for null or empty input
+     */
     public static String getCleanedUserControlString(String input, String replacement) {
         if (isEmpty(input)) {
             return null;
         }
         return CTRL_PATTERN.matcher(input).replaceAll(replacement);
-
     }
 
+    /**
+     * Cleans user-controlled input using underscores as the replacement.
+     *
+     * @see #getCleanedUserControlString(String, String)
+     */
     public static String getCleanedUserControlString(String input) {
         return getCleanedUserControlString(input, "_");
     }
