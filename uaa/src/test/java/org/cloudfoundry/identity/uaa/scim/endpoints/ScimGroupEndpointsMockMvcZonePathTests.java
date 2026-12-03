@@ -27,7 +27,9 @@ import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.mock.util.ZoneResolutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.HttpMethod;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
@@ -62,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.LDAP;
@@ -74,6 +77,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.util.StringUtils.hasText;
 
@@ -517,6 +521,142 @@ class ScimGroupEndpointsMockMvcZonePathTests {
             assertThat(UserConfig.DEFAULT_ZONE_GROUPS.size() +
                     getSystemScopes(null).size() - 1).isEqualTo(searchResults.getResources().size());
         }
+    }
+
+    static Stream<Arguments> zoneResolutionModesAndGroupPaths() {
+        return zoneResolutionModesAnd("/Groups", "/Groups/");
+    }
+
+    static Stream<Arguments> zoneResolutionModesAndExternalGroupPaths() {
+        return zoneResolutionModesAnd("/Groups/External", "/Groups/External/");
+    }
+
+    private static Stream<Arguments> zoneResolutionModesAnd(String... paths) {
+        return Stream.of(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of(paths).map(path -> Arguments.of(mode, path)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("zoneResolutionModesAndGroupPaths")
+    void createGroupInOtherZone_withGroupsUpdateScope_isForbidden(ZoneResolutionMode mode, String path) throws Exception {
+        MockMvcUtils.IdentityZoneCreationResult result = createOtherZone();
+        IdentityZone zone = result.getIdentityZone();
+        String displayName = generator.generate();
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + getZonedClientToken(mode, result, "groups.update"))
+                        .contentType(APPLICATION_JSON)
+                        .accept(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(new ScimGroup(null, displayName, null))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("insufficient_scope"));
+
+        assertThat(queryGroupsByDisplayName(displayName, zone)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @MethodSource("zoneResolutionModesAndGroupPaths")
+    void createGroupInOtherZone_withScimWriteScope_isCreated(ZoneResolutionMode mode, String path) throws Exception {
+        MockMvcUtils.IdentityZoneCreationResult result = createOtherZone();
+        IdentityZone zone = result.getIdentityZone();
+        String displayName = generator.generate();
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + getZonedClientToken(mode, result, "scim.write"))
+                        .contentType(APPLICATION_JSON)
+                        .accept(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(new ScimGroup(null, displayName, null))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.displayName").value(displayName));
+
+        assertThat(queryGroupsByDisplayName(displayName, zone)).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @MethodSource("zoneResolutionModesAndExternalGroupPaths")
+    void createExternalGroupMappingInOtherZone_withGroupsUpdateScope_isForbidden(ZoneResolutionMode mode, String path) throws Exception {
+        MockMvcUtils.IdentityZoneCreationResult result = createOtherZone();
+        IdentityZone zone = result.getIdentityZone();
+        ScimGroup zoneGroup = MockMvcUtils.createGroup(mockMvc, result.getZoneAdminToken(), new ScimGroup(null, generator.generate(), null), zone.getId());
+        String externalGroup = "cn=" + generator.generate().toLowerCase() + ",ou=scopes,dc=test,dc=com";
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + getZonedClientToken(mode, result, "groups.update"))
+                        .contentType(APPLICATION_JSON)
+                        .accept(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(new ScimGroupExternalMember(zoneGroup.getId(), externalGroup))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("insufficient_scope"));
+
+        assertThat(externalGroupMappings(zone)).doesNotContain(externalGroup);
+    }
+
+    @ParameterizedTest
+    @MethodSource("zoneResolutionModesAndExternalGroupPaths")
+    void createExternalGroupMappingInOtherZone_withScimWriteScope_isCreated(ZoneResolutionMode mode, String path) throws Exception {
+        MockMvcUtils.IdentityZoneCreationResult result = createOtherZone();
+        IdentityZone zone = result.getIdentityZone();
+        ScimGroup zoneGroup = MockMvcUtils.createGroup(mockMvc, result.getZoneAdminToken(), new ScimGroup(null, generator.generate(), null), zone.getId());
+        String externalGroup = "cn=" + generator.generate().toLowerCase() + ",ou=scopes,dc=test,dc=com";
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + getZonedClientToken(mode, result, "scim.write"))
+                        .contentType(APPLICATION_JSON)
+                        .accept(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(new ScimGroupExternalMember(zoneGroup.getId(), externalGroup))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.externalGroup").value(externalGroup));
+
+        assertThat(externalGroupMappings(zone)).contains(externalGroup);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void addMemberInOtherZone_withGroupsUpdateScope_isCreated(ZoneResolutionMode mode) throws Exception {
+        MockMvcUtils.IdentityZoneCreationResult result = createOtherZone();
+        IdentityZone zone = result.getIdentityZone();
+        ScimGroup zoneGroup = MockMvcUtils.createGroup(mockMvc, result.getZoneAdminToken(), new ScimGroup(null, generator.generate(), null), zone.getId());
+        ScimUser zoneUser = createUserAndAddToGroups(zone, Collections.emptySet());
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, "/Groups/" + zoneGroup.getId() + "/members")
+                        .header("Authorization", "Bearer " + getZonedClientToken(mode, result, "groups.update"))
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(new ScimGroupMember(zoneUser.getId(), ScimGroupMember.Type.USER))))
+                .andExpect(status().isCreated());
+    }
+
+    private MockMvcUtils.IdentityZoneCreationResult createOtherZone() throws Exception {
+        return MockMvcUtils.createOtherIdentityZoneAndReturnResult(
+                new AlphanumericRandomValueStringGenerator(8).generate(), mockMvc, webApplicationContext, null, IdentityZoneHolder.getCurrentZoneId()
+        );
+    }
+
+    private List<ScimGroup> queryGroupsByDisplayName(String displayName, IdentityZone zone) {
+        JdbcScimGroupProvisioning groupProvisioning = (JdbcScimGroupProvisioning) webApplicationContext.getBean("scimGroupProvisioning");
+        return groupProvisioning.query("displayName eq \"" + displayName + "\"", zone.getId());
+    }
+
+    private List<String> externalGroupMappings(IdentityZone zone) {
+        return webApplicationContext.getBean(JdbcScimGroupExternalMembershipManager.class)
+                .getExternalGroupMappings(zone.getId()).stream()
+                .map(ScimGroupExternalMember::getExternalGroup)
+                .toList();
+    }
+
+    private String getZonedClientToken(ZoneResolutionMode mode, MockMvcUtils.IdentityZoneCreationResult result, String authority) throws Exception {
+        String zonedClientId = generator.generate().toLowerCase();
+        String zonedClientSecret = generator.generate().toLowerCase();
+        MockMvcUtils.createClient(mockMvc, result.getZoneAdminToken(), zonedClientId, zonedClientSecret, Collections.singleton("oauth"),
+                Collections.emptyList(), Collections.singletonList("client_credentials"), authority, null, result.getIdentityZone());
+
+        String basicDigestHeaderValue = "Basic " + new String(Base64.getEncoder().encode((zonedClientId + ":" + zonedClientSecret).getBytes()));
+        MvcResult tokenResult = mockMvc.perform(mode.createRequestBuilder(result.getIdentityZone().getSubdomain(), HttpMethod.POST, "/oauth/token")
+                        .header("Authorization", basicDigestHeaderValue)
+                        .param("grant_type", "client_credentials")
+                        .param("client_id", zonedClientId))
+                .andExpect(status().isOk())
+                .andReturn();
+        return JsonUtils.readValue(tokenResult.getResponse().getContentAsString(), OAuthToken.class).accessToken;
     }
 
     List<String> getSystemScopes(String containing) {
