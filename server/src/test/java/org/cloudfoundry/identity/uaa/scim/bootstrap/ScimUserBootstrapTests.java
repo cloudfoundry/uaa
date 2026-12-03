@@ -60,8 +60,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
@@ -99,6 +98,9 @@ import static org.mockito.Mockito.when;
 @WithDatabaseContext
 class ScimUserBootstrapTests {
 
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
     private JdbcScimUserProvisioning jdbcScimUserProvisioning;
     private JdbcScimGroupProvisioning jdbcScimGroupProvisioning;
     private JdbcScimGroupMembershipManager jdbcScimGroupMembershipManager;
@@ -123,7 +125,7 @@ class ScimUserBootstrapTests {
         identityZoneManager = new IdentityZoneManagerImpl();
         identityZoneProvisioning = new JdbcIdentityZoneProvisioning(jdbcTemplate);
         jdbcScimUserProvisioning = spy(new JdbcScimUserProvisioning(namedJdbcTemplate, pagingListFactory, passwordEncoder,
-                identityZoneManager, identityZoneProvisioning, new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true));
+                identityZoneManager, identityZoneProvisioning, new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true, transactionTemplate));
         DbUtils dbUtils = new DbUtils();
         jdbcScimGroupProvisioning = new JdbcScimGroupProvisioning(namedJdbcTemplate, pagingListFactory, dbUtils);
         jdbcScimGroupMembershipManager = new JdbcScimGroupMembershipManager(
@@ -141,7 +143,7 @@ class ScimUserBootstrapTests {
                 scimUserAliasHandler,
                 jdbcScimUserProvisioning,
                 identityZoneManager,
-                null, // not required since alias is disabled
+                new TransactionTemplate(), // not required since alias is disabled
                 false
         );
         scimUserEndpoints = new ScimUserEndpoints(
@@ -157,7 +159,7 @@ class ScimUserBootstrapTests {
                 jdbcScimGroupMembershipManager,
                 scimUserService,
                 null,
-                null,
+                new TransactionTemplate(), // not required since alias is disabled
                 false,
                 5
         );
@@ -576,11 +578,7 @@ class ScimUserBootstrapTests {
 
     private ScimUserService buildScimUserServiceAliasEnabled() {
         final ScimUserAliasHandler aliasHandlerAliasEnabled = buildScimUserAliasHandlerAliasEnabled();
-        final TransactionTemplate txTemplate = mock(TransactionTemplate.class);
-        when(txTemplate.execute(any())).then(invocationOnMock -> {
-            final TransactionCallback<?> action = invocationOnMock.getArgument(0);
-            return action.doInTransaction(mock(TransactionStatus.class));
-        });
+        final TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
         return new ScimUserService(
                 aliasHandlerAliasEnabled,
                 jdbcScimUserProvisioning,

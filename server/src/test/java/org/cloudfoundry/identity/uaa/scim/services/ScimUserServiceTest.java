@@ -12,19 +12,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentMatchers;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 
 import static java.util.Collections.singletonList;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -43,7 +43,7 @@ class ScimUserServiceTest {
     private IdentityZoneManager identityZoneManager;
 
     @Mock
-    private TransactionTemplate transactionTemplate;
+    private PlatformTransactionManager transactionManager;
 
     private ScimUserService scimUserService;
 
@@ -87,16 +87,9 @@ class ScimUserServiceTest {
                     scimUserAliasHandler,
                     scimUserProvisioning,
                     identityZoneManager,
-                    transactionTemplate,
+                    new TransactionTemplate(transactionManager),
                     true
             );
-
-            // mock transaction template
-            lenient().when(transactionTemplate.execute(ArgumentMatchers.any()))
-                    .then(invocationOnMock -> {
-                        final TransactionCallback<?> callback = invocationOnMock.getArgument(0);
-                        return callback.doInTransaction(mock(TransactionStatus.class));
-                    });
         }
 
         @Test
@@ -125,6 +118,20 @@ class ScimUserServiceTest {
                     existingUser
             );
         }
+
+        @Test
+        void updateShouldUpdateUserAndAliasInReadCommittedTransaction() {
+            final ScimUser existingUser = buildExemplaryUser(userId, idzId, origin);
+            when(scimUserProvisioning.retrieve(userId, idzId)).thenReturn(existingUser);
+            final ScimUser user = cloneScimUser(existingUser);
+            when(scimUserAliasHandler.aliasPropertiesAreValid(user, existingUser)).thenReturn(true);
+
+            scimUserService.updateUser(userId, user);
+
+            final ArgumentCaptor<TransactionDefinition> definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+            verify(transactionManager).getTransaction(definition.capture());
+            assertThat(definition.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        }
     }
 
     @Nested
@@ -135,7 +142,7 @@ class ScimUserServiceTest {
                     scimUserAliasHandler,
                     scimUserProvisioning,
                     identityZoneManager,
-                    transactionTemplate,
+                    new TransactionTemplate(transactionManager),
                     false
             );
         }

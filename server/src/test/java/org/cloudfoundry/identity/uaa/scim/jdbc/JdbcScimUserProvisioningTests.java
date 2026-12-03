@@ -22,6 +22,7 @@ import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneConfiguration;
 import org.cloudfoundry.identity.uaa.zone.JdbcIdentityZoneProvisioning;
+import org.cloudfoundry.identity.uaa.zone.MultitenancyFixture;
 import org.cloudfoundry.identity.uaa.zone.UserConfig;
 import org.cloudfoundry.identity.uaa.zone.ZoneDoesNotExistsException;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
@@ -44,6 +45,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -75,6 +77,9 @@ import static org.mockito.Mockito.when;
 
 @WithDatabaseContext
 class JdbcScimUserProvisioningTests {
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     private static final String SQL_INJECTION_FIELDS = "password,version,created,lastModified,username,email,givenName,familyName";
     private static final String OLD_ADD_USER_SQL_FORMAT = "insert into users (id, username, password, email, givenName, familyName, phoneNumber) values ('%s','%s','%s','%s','%s', '%s', '%s')";
@@ -140,7 +145,8 @@ class JdbcScimUserProvisioningTests {
                 filterConverter,
                 joinConverter,
                 new TimeServiceImpl(),
-                true
+                true,
+                transactionTemplate
         );
 
         addUser(jdbcTemplate, joeId,
@@ -322,7 +328,7 @@ class JdbcScimUserProvisioningTests {
         SimpleSearchQueryConverter joinConverter = new SimpleSearchQueryConverter();
         joinConverter.setAttributeNameMapper(new JoinAttributeNameMapper("u"));
         jdbcScimUserProvisioning = new JdbcScimUserProvisioning(namedJdbcTemplate, notInUse, passwordEncoder, new IdentityZoneManagerImpl(),
-                new JdbcIdentityZoneProvisioning(jdbcTemplate), new SimpleSearchQueryConverter(), joinConverter, new TimeServiceImpl(), true);
+                new JdbcIdentityZoneProvisioning(jdbcTemplate), new SimpleSearchQueryConverter(), joinConverter, new TimeServiceImpl(), true, transactionTemplate);
         String originActive = randomString();
         addIdentityProvider(jdbcTemplate, currentIdentityZoneId, originActive, true);
 
@@ -378,7 +384,7 @@ class JdbcScimUserProvisioningTests {
         NamedParameterJdbcTemplate mockedJdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         SimpleSearchQueryConverter joinConverter = new SimpleSearchQueryConverter();
         joinConverter.setAttributeNameMapper(new JoinAttributeNameMapper("u"));
-        jdbcScimUserProvisioning = new JdbcScimUserProvisioning(mockedJdbcTemplate, pagingListFactory, passwordEncoder, idzManager, jdbcIdentityZoneProvisioning, new SimpleSearchQueryConverter(), joinConverter, new TimeServiceImpl(), true);
+        jdbcScimUserProvisioning = new JdbcScimUserProvisioning(mockedJdbcTemplate, pagingListFactory, passwordEncoder, idzManager, jdbcIdentityZoneProvisioning, new SimpleSearchQueryConverter(), joinConverter, new TimeServiceImpl(), true, transactionTemplate);
 
         String scimFilter = "id eq '1111' or username eq 'j4hyqpassX' or origin eq 'uaa'";
         jdbcScimUserProvisioning.setPageSize(0);
@@ -781,7 +787,7 @@ class JdbcScimUserProvisioningTests {
     void canReadScimUserWithMissingEmail() {
         // Create a user with no email address, reflecting previous behavior
 
-        JdbcScimUserProvisioning noValidateProvisioning = new JdbcScimUserProvisioning(namedJdbcTemplate, pagingListFactory, passwordEncoder, new IdentityZoneManagerImpl(), new JdbcIdentityZoneProvisioning(jdbcTemplate), new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true) {
+        JdbcScimUserProvisioning noValidateProvisioning = new JdbcScimUserProvisioning(namedJdbcTemplate, pagingListFactory, passwordEncoder, new IdentityZoneManagerImpl(), new JdbcIdentityZoneProvisioning(jdbcTemplate), new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true, transactionTemplate) {
             @Override
             public ScimUser retrieve(String id, String zoneId) {
                 ScimUser createdUserId = new ScimUser();
@@ -1000,7 +1006,8 @@ class JdbcScimUserProvisioningTests {
                     filterConverter,
                     joinConverter,
                     new TimeServiceImpl(),
-                    false
+                    false,
+                    transactionTemplate
             );
         }
 
@@ -1437,6 +1444,7 @@ class JdbcScimUserProvisioningTests {
 
     @Test
     void cannotCreateMaxUserLimit() {
+        new JdbcIdentityZoneProvisioning(jdbcTemplate).create(MultitenancyFixture.identityZone(currentIdentityZoneId, currentIdentityZoneId));
         ScimUser scimUser = new ScimUser("user-id-1", "user1@example.com", "User", "Example");
         ScimUser.Email email = new ScimUser.Email();
         email.setValue("user@example.com");
@@ -1455,6 +1463,7 @@ class JdbcScimUserProvisioningTests {
                 .isInstanceOf(InvalidScimResourceException.class)
                 .hasMessageContaining("The maximum allowed numbers of users: 10 is reached already in Identity Zone");
         idzManager.getCurrentIdentityZone().getConfig().getUserConfig().setMaxUsers(-1);
+        jdbcTemplate.update("delete from identity_zone where id = ?", currentIdentityZoneId);
     }
 
     @Test
