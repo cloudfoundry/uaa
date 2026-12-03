@@ -8,6 +8,7 @@ import org.cloudfoundry.identity.uaa.oauth.token.Claims;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
@@ -171,6 +172,22 @@ class UaaTokenUtilsTest {
                 .hasCauseInstanceOf(Exception.class)
                 .hasMessageNotContaining(marker)
                 .satisfies(exception -> assertThat(printedStackTrace(exception)).doesNotContain(marker));
+    }
+
+    // 2147483647 is the last second that fits into an int: 2038-01-19T03:14:07Z
+    @ParameterizedTest
+    @ValueSource(longs = {1000L, 2147483647L, 2147483648L, 4102444800L})
+    void getClaims_readsTheIssuedAtTime(long issuedAt) {
+        Map<String, Object> headers = new HashMap<>();
+        headers.put("kid", "some-key");
+        headers.put("alg", "HS256");
+        Map<String, Object> content = new HashMap<>();
+        content.put("iat", issuedAt);
+        String jwt = UaaTokenUtils.constructToken(headers, content, new UaaMacSigner("foobar"));
+
+        Claims claims = UaaTokenUtils.getClaimsFromTokenString(jwt);
+
+        assertThat(claims.getIat()).isEqualTo(issuedAt);
     }
 
     @Test

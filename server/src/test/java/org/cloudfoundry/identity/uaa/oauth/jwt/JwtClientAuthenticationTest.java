@@ -41,6 +41,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.IncorrectResultSizeDataAccessException;
@@ -65,8 +66,10 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 class JwtClientAuthenticationTest {
@@ -142,6 +145,20 @@ class JwtClientAuthenticationTest {
         String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
         // Then
         validateClientAssertionOidcCompliant(clientAssertion);
+    }
+
+    @Test
+    void getClientAssertionAfterJanuary2038() throws Exception {
+        Instant afterJanuary2038 = Instant.parse("2038-02-01T00:00:00Z");
+        try (MockedStatic<Instant> clock = mockStatic(Instant.class, CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(afterJanuary2038);
+
+            String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+            JWTClaimsSet jwtClaimsSet = JWTParser.parse(clientAssertion).getJWTClaimsSet();
+            assertThat(jwtClaimsSet.getIssueTime().toInstant()).isEqualTo(afterJanuary2038.minusSeconds(60));
+            assertThat(jwtClaimsSet.getExpirationTime().toInstant()).isEqualTo(afterJanuary2038.plusSeconds(240));
+        }
     }
 
     @Test
