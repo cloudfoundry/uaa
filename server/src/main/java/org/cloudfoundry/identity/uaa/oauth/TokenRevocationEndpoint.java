@@ -82,7 +82,11 @@ public class TokenRevocationEndpoint implements ApplicationEventPublisherAware {
         logger.debug("Revoking tokens for user " + userId + " and client " + clientId);
         List<RevocableToken> tokens = tokenProvisioning.getUserTokens(userId, clientId, zoneId);
         for (RevocableToken token : tokens) {
-            tokenProvisioning.delete(token.getTokenId(), -1, zoneId);
+            try {
+                tokenProvisioning.delete(token.getTokenId(), -1, zoneId);
+            } catch (EmptyResultDataAccessException _) {
+                // another request deleted it after it was listed; it is revoked either way
+            }
         }
         eventPublisher.publishEvent(new TokenRevocationEvent(userId, clientId, zoneId, SecurityContextHolder.getContext().getAuthentication()));
         logger.debug("Tokens revoked for user " + userId + " and client " + clientId);
