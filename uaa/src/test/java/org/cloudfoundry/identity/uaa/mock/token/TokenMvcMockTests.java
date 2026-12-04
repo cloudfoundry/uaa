@@ -17,6 +17,7 @@ import org.cloudfoundry.identity.uaa.oauth.TokenEndpointBuilder;
 import org.cloudfoundry.identity.uaa.oauth.TokenRevokedException;
 import org.cloudfoundry.identity.uaa.oauth.UaaAuthorizationEndpoint;
 import org.cloudfoundry.identity.uaa.oauth.UaaTokenServices;
+import org.cloudfoundry.identity.uaa.oauth.UaaTokenStore;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientConstants;
 import org.cloudfoundry.identity.uaa.oauth.common.OAuth2RefreshToken;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTokenException;
@@ -70,6 +71,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.support.SqlLobValue;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.core.Authentication;
@@ -97,6 +99,7 @@ import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -733,6 +736,90 @@ class TokenMvcMockTests extends AbstractTokenMockMvcTests {
                         .param("code", code)
                         .param("state", state))
                 .andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            user   | null
+            user   | []
+            user   | {
+            user   | {"principal":[]}
+            user   | {"principal":{"id":"invalid-user"},"authorities":[null]}
+            user   | {"principal":{"id":"invalid-user"},"authorities":[""]}
+            record | null
+            record | []
+            record | {
+            record | ''
+            record | {}
+            missing | oauth2Request.approved
+            missing | oauth2Request.clientId
+            missing | oauth2Request.requestParameters
+            missing | oauth2Request.authorities
+            missing | oauth2Request.scope
+            missing | oauth2Request.resourceIds
+            missing | oauth2Request.responseTypes
+            request | {"oauth2Request.approved":null}
+            request | {"oauth2Request.approved":"true"}
+            request | {"oauth2Request.scope":[null]}
+            request | {"oauth2Request.scope":["uaa.user",123]}
+            request | {"oauth2Request.resourceIds":[{}]}
+            request | {"oauth2Request.responseTypes":[true]}
+            request | {"oauth2Request.requestParameters":{"response_type":123}}
+            request | {"oauth2Request.redirectUri":123}
+            """)
+    void malformedAuthorizationCodeDataReturnsInvalidGrant(String location, String malformedJson) throws Exception {
+        String clientId = "testclient" + generator.generate();
+        String zoneId = IdentityZoneHolder.get().getId();
+        setUpClients(clientId, "uaa.user", "uaa.user", GRANT_TYPE_AUTHORIZATION_CODE, true, TEST_REDIRECT_URI,
+                Collections.singletonList("uaa"));
+        ScimUser user = setUpUser(jdbcScimUserProvisioning, jdbcScimGroupMembershipManager, jdbcScimGroupProvisioning,
+                "testuser" + generator.generate(), "uaa.user", OriginKeys.UAA, zoneId);
+        MvcResult authorization = mockMvc.perform(get("/oauth/authorize")
+                        .session(getAuthenticatedSession(user))
+                        .param(RESPONSE_TYPE, "code")
+                        .param(CLIENT_ID, clientId))
+                .andExpect(status().isFound())
+                .andReturn();
+        String code = UriComponentsBuilder.fromUriString(authorization.getResponse().getHeader("Location"))
+                .build().getQueryParams().getFirst("code");
+        assertThat(code).isNotBlank();
+
+        byte[] data;
+        if (!"record".equals(location)) {
+            byte[] original = jdbcTemplate.queryForObject(
+                    "SELECT authentication FROM oauth_code WHERE code = ? AND identity_zone_id = ?", byte[].class, code, zoneId);
+            Map<String, Object> stored = JsonUtils.readValue(original, new TypeReference<>() {});
+            assertThat(stored).containsKey(UaaTokenStore.USER_AUTHENTICATION_UAA_AUTHENTICATION);
+            switch (location) {
+                case "user" -> stored.put(UaaTokenStore.USER_AUTHENTICATION_UAA_AUTHENTICATION, malformedJson);
+                case "missing" -> stored.remove(malformedJson);
+                case "request" -> stored.putAll(JsonUtils.readValueAsMap(malformedJson));
+                default -> throw new IllegalArgumentException(location);
+            }
+            data = JsonUtils.writeValueAsBytes(stored);
+        } else {
+            data = malformedJson.getBytes(StandardCharsets.UTF_8);
+        }
+        assertThat(jdbcTemplate.update("UPDATE oauth_code SET authentication = ? WHERE code = ? AND identity_zone_id = ?",
+                new Object[]{new SqlLobValue(data), code, zoneId}, new int[]{Types.BLOB, Types.VARCHAR, Types.VARCHAR})).isOne();
+
+        MockHttpServletRequestBuilder request = post("/oauth/token")
+                .with(httpBasic(clientId, SECRET))
+                .contentType(APPLICATION_FORM_URLENCODED)
+                .accept(APPLICATION_JSON)
+                .param(GRANT_TYPE, GRANT_TYPE_AUTHORIZATION_CODE)
+                .param("code", code);
+        MvcResult result = mockMvc.perform(request)
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(JsonUtils.readValueAsMap(result.getResponse().getContentAsString()))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        "error", "invalid_grant", "error_description", "Invalid authorization code"));
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM oauth_code WHERE code = ? AND identity_zone_id = ?",
+                Integer.class, code, zoneId)).isZero();
+        mockMvc.perform(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_grant"));
     }
 
     @Test

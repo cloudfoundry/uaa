@@ -3,9 +3,11 @@ package org.cloudfoundry.identity.uaa.approval.impl;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.exc.MismatchedInputException;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.util.AccessPattern;
 
 import java.util.Date;
 
@@ -24,12 +26,32 @@ import java.util.Date;
 public class ApprovalsJsonDeserializer extends ValueDeserializer<Approval> {
 
     @Override
+    public Approval getNullValue(DeserializationContext ctxt) {
+        // Jackson bypasses deserialize() for null array entries as well as root nulls.
+        return ctxt.reportInputMismatch(Approval.class, "Expected a JSON object for an approval, not null");
+    }
+
+    @Override
+    public AccessPattern getNullAccessPattern() {
+        return AccessPattern.DYNAMIC;
+    }
+
+    @Override
     public Approval deserialize(JsonParser jp, DeserializationContext ctxt) {
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
+            throw MismatchedInputException.from(jp, Approval.class, "Expected a JSON object for an approval");
+        }
         Approval approval = new Approval();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.currentToken() == JsonToken.PROPERTY_NAME) {
+        for (JsonToken token = jp.currentToken() == JsonToken.START_OBJECT ? jp.nextToken() : jp.currentToken();
+                token != JsonToken.END_OBJECT; token = jp.nextToken()) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
+            }
+            if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
-                jp.nextToken();
+                if (jp.nextToken() == null) {
+                    throw MismatchedInputException.from(jp, Approval.class, "Unexpected end of input in approval");
+                }
                 if ("userId".equalsIgnoreCase(fieldName)) {
                     approval.setUserId(jp.readValueAs(String.class));
                 } else if ("clientId".equalsIgnoreCase(fieldName)) {
@@ -42,6 +64,9 @@ public class ApprovalsJsonDeserializer extends ValueDeserializer<Approval> {
                     approval.setExpiresAt(jp.readValueAs(Date.class));
                 } else if ("lastUpdatedAt".equalsIgnoreCase(fieldName)) {
                     approval.setLastUpdatedAt(jp.readValueAs(Date.class));
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }

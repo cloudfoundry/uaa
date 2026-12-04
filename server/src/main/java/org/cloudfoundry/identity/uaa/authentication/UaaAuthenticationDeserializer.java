@@ -19,7 +19,9 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationContext;
 import org.springframework.security.core.GrantedAuthority;
 import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.util.AccessPattern;
 
 import java.util.List;
 import java.util.Map;
@@ -31,7 +33,20 @@ import static java.util.Collections.emptySet;
 
 public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthentication> implements UaaAuthenticationJsonBase {
     @Override
+    public UaaAuthentication getNullValue(DeserializationContext ctxt) {
+        return ctxt.reportInputMismatch(UaaAuthentication.class, "Expected a JSON object for an authentication, not null");
+    }
+
+    @Override
+    public AccessPattern getNullAccessPattern() {
+        return AccessPattern.DYNAMIC;
+    }
+
+    @Override
     public UaaAuthentication deserialize(JsonParser jp, DeserializationContext ctxt) {
+        if (jp.currentToken() != JsonToken.START_OBJECT && jp.currentToken() != JsonToken.PROPERTY_NAME) {
+            throw MismatchedInputException.from(jp, UaaAuthentication.class, "Expected a JSON object for an authentication");
+        }
         UaaAuthenticationDetails details = null;
         UaaPrincipal princpal = null;
         List<? extends GrantedAuthority> authorities = emptyList();
@@ -44,12 +59,20 @@ public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthenti
         long previousLoginSuccessTime = -1;
         String idpIdToken = null;
         Map<String, List<String>> userAttributes = emptyMap();
-        while (jp.nextToken() != JsonToken.END_OBJECT) {
-            if (jp.currentToken() == JsonToken.PROPERTY_NAME) {
+        for (JsonToken token = jp.currentToken() == JsonToken.START_OBJECT ? jp.nextToken() : jp.currentToken();
+                token != JsonToken.END_OBJECT; token = jp.nextToken()) {
+            if (token == null) {
+                throw MismatchedInputException.from(jp, UaaAuthentication.class, "Unexpected end of input in authentication");
+            }
+            if (token == JsonToken.PROPERTY_NAME) {
                 String fieldName = jp.currentName();
-                jp.nextToken();
-                if (NULL_STRING.equals(jp.getString())) {
-                    //do nothing
+                JsonToken valueToken = jp.nextToken();
+                if (valueToken == null) {
+                    throw MismatchedInputException.from(jp, UaaAuthentication.class, "Unexpected end of input in authentication");
+                }
+                if (valueToken == JsonToken.VALUE_NULL
+                        || (valueToken == JsonToken.VALUE_STRING && NULL_STRING.equals(jp.getString()))) {
+                    // Preserve defaults for both JSON null and the legacy string "null".
                 } else if (DETAILS.equals(fieldName)) {
                     details = jp.readValueAs(UaaAuthenticationDetails.class);
                 } else if (PRINCIPAL.equals(fieldName)) {
@@ -80,6 +103,9 @@ public class UaaAuthenticationDeserializer extends ValueDeserializer<UaaAuthenti
                 } else if (IDP_ID_TOKEN.equals(fieldName)) {
                     idpIdToken = jp.readValueAs(new TypeReference<String>() {
                     });
+                } else {
+                    // unknown property: ignore it, including any nested object or array value
+                    jp.skipChildren();
                 }
             }
         }

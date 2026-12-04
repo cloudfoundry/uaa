@@ -49,11 +49,13 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 
 @Component("authorizationCodeServices")
@@ -153,7 +155,11 @@ public class UaaTokenStore implements AuthorizationCodeServices {
                     logger.debug("[oauth_code] Found code, but it expired:{}", tokenCode);
                     throw new InvalidGrantException("Authorization code expired");
                 } else {
-                    return tokenCode.deserialize();
+                    try {
+                        return tokenCode.deserialize();
+                    } catch (JsonUtils.JsonUtilException | IllegalArgumentException e) {
+                        throw new InvalidGrantException("Invalid authorization code", e);
+                    }
                 }
             }
         } catch (EmptyResultDataAccessException _) {
@@ -193,37 +199,90 @@ public class UaaTokenStore implements AuthorizationCodeServices {
     protected OAuth2Authentication deserializeOauth2Authentication(byte[] data) {
         Map<String, Object> map = JsonUtils.readValue(data, new TypeReference<Map<String, Object>>() {
         });
-        Authentication userAuthentication = null;
-        if (map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION) != null) {
-            userAuthentication = JsonUtils.readValue((String) map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION), UaaAuthentication.class);
-        } else if (map.get(USER_AUTHENTICATION_UAA_PRINCIPAL) != null) {
-            UaaPrincipal principal = JsonUtils.readValue((String) map.get(USER_AUTHENTICATION_UAA_PRINCIPAL), UaaPrincipal.class);
-            Collection<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings((Collection<String>) map.get(USER_AUTHENTICATION_AUTHORITIES));
-            userAuthentication = new UaaAuthentication(principal, (List<? extends GrantedAuthority>) authorities, UaaAuthenticationDetails.UNKNOWN);
+        if (map == null) {
+            throw new InvalidGrantException("Invalid authorization code");
         }
 
-        Map<String, String> requestParameters = (Map<String, String>) map.get(OAUTH2_REQUEST_PARAMETERS);
-        String clientId = (String) map.get(OAUTH2_REQUEST_CLIENT_ID);
-        Collection<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings((Collection<String>) map.get(OAUTH2_REQUEST_AUTHORITIES));
-        boolean approved = (boolean) map.get(OAUTH2_REQUEST_APPROVED);
-        Collection<String> scope = (Collection<String>) map.get(OAUTH2_REQUEST_SCOPE);
-        Collection<String> resourceIds = (Collection<String>) map.get(OAUTH2_REQUEST_RESOURCE_IDS);
-        String redirectUri = (String) map.get(OAUTH2_REQUEST_REDIRECT_URI);
-        Collection<String> responseTypes = (Collection<String>) map.get(OAUTH2_REQUEST_RESPONSE_TYPES);
+        Map<String, String> requestParameters = readStringMap(map.get(OAUTH2_REQUEST_PARAMETERS));
+        String clientId = readRequiredValue(map.get(OAUTH2_REQUEST_CLIENT_ID), String.class);
+        if (!JsonUtils.hasText(clientId)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        List<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings(
+                readStringList(map.get(OAUTH2_REQUEST_AUTHORITIES)));
+        boolean approved = readRequiredValue(map.get(OAUTH2_REQUEST_APPROVED), Boolean.class);
+        Set<String> scope = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_SCOPE)));
+        Set<String> resourceIds = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_RESOURCE_IDS)));
+        Object redirectValue = map.get(OAUTH2_REQUEST_REDIRECT_URI);
+        String redirectUri = redirectValue == null ? null : readRequiredValue(redirectValue, String.class);
+        Set<String> responseTypes = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_RESPONSE_TYPES)));
+
+        Authentication userAuthentication = null;
+        if (map.containsKey(USER_AUTHENTICATION_UAA_AUTHENTICATION)) {
+            userAuthentication = readRequiredUserData(map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION), UaaAuthentication.class);
+        } else if (map.containsKey(USER_AUTHENTICATION_UAA_PRINCIPAL)) {
+            UaaPrincipal principal = readRequiredUserData(map.get(USER_AUTHENTICATION_UAA_PRINCIPAL), UaaPrincipal.class);
+            List<? extends GrantedAuthority> userAuthorities = UaaStringUtils.getAuthoritiesFromStrings(
+                    readStringList(map.get(USER_AUTHENTICATION_AUTHORITIES)));
+            userAuthentication = new UaaAuthentication(principal, userAuthorities, UaaAuthenticationDetails.UNKNOWN);
+        } else if (map.containsKey(USER_AUTHENTICATION_AUTHORITIES)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
 
         OAuth2Request request = new OAuth2Request(
                 requestParameters,
                 clientId,
                 authorities,
                 approved,
-                new HashSet<>(scope),
-                new HashSet<>(resourceIds),
+                scope,
+                resourceIds,
                 redirectUri,
-                new HashSet<>(responseTypes),
+                responseTypes,
                 new HashMap<String, Serializable>()
         );
 
         return new OAuth2Authentication(request, userAuthentication);
+    }
+
+    private static <T> T readRequiredValue(Object value, Class<T> type) {
+        if (!type.isInstance(value)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        return type.cast(value);
+    }
+
+    private static List<String> readStringList(Object value) {
+        if (!(value instanceof Collection<?> values)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        List<String> result = new ArrayList<>(values.size());
+        for (Object element : values) {
+            result.add(readRequiredValue(element, String.class));
+        }
+        return result;
+    }
+
+    private static Map<String, String> readStringMap(Object value) {
+        if (!(value instanceof Map<?, ?> values)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        Map<String, String> result = new HashMap<>();
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            result.put(readRequiredValue(entry.getKey(), String.class), readRequiredValue(entry.getValue(), String.class));
+        }
+        return result;
+    }
+
+    private static <T> T readRequiredUserData(Object value, Class<T> type) {
+        // Only an absent user-data field represents a client-only authorization.
+        if (!(value instanceof String json) || !JsonUtils.hasText(json)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        T result = JsonUtils.readValue(json, type);
+        if (result == null) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        return result;
     }
 
     protected void performExpirationCleanIfEnoughTimeHasElapsed() {
