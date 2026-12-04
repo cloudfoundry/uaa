@@ -2480,6 +2480,45 @@ public class LoginMockMvcTests {
                 .andExpect(redirectedUrl("home"));
     }
 
+    // RFC 6749 section 2.3.1: the client id in the Basic header is form-urlencoded. The client is authenticated with the
+    // decoded id, so the code has to carry the decoded id as well: it is the id that redeems the code.
+    @Test
+    void autologin_with_urlencoded_client_id_in_basic_header_RedirectsToHome() throws Exception {
+        MockMvcUtils.PredictableGenerator generator = new MockMvcUtils.PredictableGenerator();
+        jdbcExpiringCodeStore.setGenerator(generator);
+
+        mockMvc.perform(post("/autologin")
+                        .header("Authorization", "Basic " + new String(ENCODER.encode("%61dmin:adminsecret".getBytes())))
+                        .header("X-CF-ENCODED-CREDENTIALS", "true")
+                        .contentType(APPLICATION_FORM_URLENCODED)
+                        .content("username=marissa&password=koala"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/autologin")
+                        .param("code", "test" + generator.counter.get())
+                        .param("client_id", "admin"))
+                .andExpect(redirectedUrl("home"));
+    }
+
+    // The scheme of the Authorization header is case-insensitive (RFC 9110 section 11.1). The client filter of the chain
+    // accepts "basic", so the endpoint does too.
+    @Test
+    void autologin_with_lowercase_basic_scheme_RedirectsToHome() throws Exception {
+        MockMvcUtils.PredictableGenerator generator = new MockMvcUtils.PredictableGenerator();
+        jdbcExpiringCodeStore.setGenerator(generator);
+
+        mockMvc.perform(post("/autologin")
+                        .header("Authorization", "basic " + new String(ENCODER.encode("admin:adminsecret".getBytes())))
+                        .contentType(APPLICATION_FORM_URLENCODED)
+                        .content("username=marissa&password=koala"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/autologin")
+                        .param("code", "test" + generator.counter.get())
+                        .param("client_id", "admin"))
+                .andExpect(redirectedUrl("home"));
+    }
+
     @Test
     void autologin_with_validCode_and_formencoded_RedirectsToHome() throws Exception {
         MockMvcUtils.PredictableGenerator generator = new MockMvcUtils.PredictableGenerator();
