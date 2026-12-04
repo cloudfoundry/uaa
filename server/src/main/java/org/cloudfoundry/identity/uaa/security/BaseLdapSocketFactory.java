@@ -29,15 +29,12 @@ public abstract class BaseLdapSocketFactory extends SSLSocketFactory {
     }
 
     @Override
-    public Socket createSocket() throws IOException {
-        return delegate.createSocket();
-    }
-
-    @Override
     public Socket createSocket(Socket socket, String s, int i, boolean b) throws IOException {
         return delegate.createSocket(socket, s, i, b);
     }
 
+    // Inherited createSocket() throws IOException. JNDI falls back to createSocket(host, port)
+    // and still applies its handshake timeout. BCJSSE needs the host when creating the socket.
     @Override
     public Socket createSocket(String s, int i) throws IOException {
         return delegate.createSocket(s, i);

@@ -73,15 +73,12 @@ public class CaCertAwareLdapSocketFactory extends SSLSocketFactory {
     }
 
     @Override
-    public Socket createSocket() throws IOException {
-        return resolveDelegate().createSocket();
-    }
-
-    @Override
     public Socket createSocket(Socket socket, String host, int port, boolean autoClose) throws IOException {
         return resolveDelegate().createSocket(socket, host, port, autoClose);
     }
 
+    // Inherited createSocket() throws IOException. JNDI falls back to createSocket(host, port)
+    // and still applies its handshake timeout. BCJSSE needs the host when creating the socket.
     @Override
     public Socket createSocket(String host, int port) throws IOException {
         return resolveDelegate().createSocket(host, port);

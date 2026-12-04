@@ -289,6 +289,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 |----------|---------|-------------|
 | [↪](#ldapprofilefile) `ldap.profile.file` | —| LDAP profile configuration file|
 | [↪](#ldapbaseurl) `ldap.base.url` | —| LDAP server URL|
+| [↪](#comsunjndildapconnecttimeout) `com.sun.jndi.ldap.connect.timeout` | `1800000` | Initial LDAP connection timeout in milliseconds |
 | [↪](#ldapbaseuserdn) `ldap.base.userDn` | —| LDAP bind DN|
 | [↪](#ldapbasepassword) `ldap.base.password` | —| LDAP bind password|
 | [↪](#ldapbasesearchbase) `ldap.base.searchBase` | —| LDAP search base DN|
@@ -2956,6 +2957,24 @@ Path to the LDAP profile configuration file. Determines the bind mode:
 **Type:** `String`
 
 LDAP server URL (e.g. `ldap://localhost:389/` or `ldaps://ldap.example.com:636/`).
+
+[Back to table](#ldap)
+
+---
+
+### `com.sun.jndi.ldap.connect.timeout`
+
+**Default:** `1800000` (30 minutes)
+**Source:** JVM system property
+**Type:** Positive integer (milliseconds)
+
+UAA passes this value to JNDI for every LDAP identity provider. JNDI uses it for the
+TCP connection with `ldap://` and for the initial LDAP bind response. With `ldaps://`,
+JNDI uses it as the socket read timeout during the initial TLS handshake and the operating
+system controls TCP connection timing. StartTLS negotiates separately.
+
+For example, start UAA with `-Dcom.sun.jndi.ldap.connect.timeout=10000` to use
+a 10-second timeout.
 
 [Back to table](#ldap)
 
