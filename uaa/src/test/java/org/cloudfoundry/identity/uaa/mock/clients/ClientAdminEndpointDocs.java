@@ -52,7 +52,7 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
     private static final FieldDescriptor clientSecretField = fieldWithPath("client_secret").constrained("Required if the client allows `authorization_code` or `client_credentials` grant type").type(STRING).description("A secret string used for authenticating as this client.");
     private static final FieldDescriptor secondaryClientSecretField = fieldWithPath("secondary_client_secret").optional(null).type(STRING).description("An optional, secondary secret string used for authenticating as this client to support secret rotation.");
     private static final FieldDescriptor actionField = fieldWithPath("action").constrained("Always required.").description("Set to `secret` to change client secret, `delete` to delete the client or `add` to add the client");
-    private static final HeaderDescriptor authorizationHeader = headerWithName("Authorization").description("Bearer token containing `clients.write`, `clients.admin` or `zones.{zone.id}.admin`. Explicit bearer headers do not require a CSRF token; mutations using only an `access_token` parameter require a matching CSRF cookie and token, otherwise they return HTTP 403.");
+    private static final HeaderDescriptor authorizationHeader = headerWithName("Authorization").description("Bearer token containing the scope required by the endpoint: `clients.read` for client reads, `clients.write` for client writes, `clients.secret` for individual secret changes, or `clients.trust` for individual JWT changes. `clients.admin` or zone/UAA admin authority also grants access; batch transaction endpoints under `/oauth/clients/tx` require admin authority. A client named `tx` still uses the individual-client scopes for GET and PUT credential changes. Explicit bearer headers do not require a CSRF token; mutations using only an `access_token` parameter require a matching CSRF cookie and token, otherwise they return HTTP 403.");
     private static final HeaderDescriptor IDENTITY_ZONE_ID_HEADER = headerWithName(IdentityZoneSwitchingFilter.HEADER).optional().description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a zone_id.");
     private static final HeaderDescriptor IDENTITY_ZONE_SUBDOMAIN_HEADER = headerWithName(IdentityZoneSwitchingFilter.SUBDOMAIN_HEADER).optional().description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a subdomain.");
 
@@ -299,6 +299,70 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
                 requestFields,
                 responseFields)
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({"secret,clients.secret", "clientjwt,clients.trust"})
+    void updateRestrictedClient(String clientId, String deniedScope) throws Exception {
+        ClientDetailsModification caller = createBaseClient(null, SECRET, Collections.singleton("client_credentials"),
+                Arrays.asList("clients.write", "clients.secret", "clients.trust"), Collections.singletonList("openid"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + clientAdminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(writeValueAsString(caller)))
+                .andExpect(status().isCreated());
+
+        UaaClientDetails client = new UaaClientDetails(clientId, null, "openid", "client_credentials", "uaa.none");
+        client.setClientSecret(SECRET);
+        mockMvc.perform(post("/oauth/clients/restricted")
+                        .header("Authorization", "Bearer " + clientAdminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(writeValueAsString(client)))
+                .andExpect(status().isCreated());
+
+        try {
+            client.setRegisteredRedirectUri(Collections.singleton("https://updated.example.com/callback"));
+            String request = serializeExcludingProperties(client, "client_secret", "lastModified");
+            String deniedToken = testClient.getClientCredentialsOAuthAccessToken(caller.getClientId(), SECRET, deniedScope);
+            mockMvc.perform(put("/oauth/clients/restricted/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + deniedToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(request))
+                    .andExpect(status().isForbidden())
+                    .andDo(document("ClientAdminEndpointDocs/updateRestrictedClient-" + clientId + "-forbidden",
+                            preprocessRequest(prettyPrint()), preprocessResponse(prettyPrint()),
+                            requestHeaders(headerWithName("Authorization").description(
+                                    "Bearer token containing only `" + deniedScope + "`, which does not authorize restricted-client updates."))));
+
+            String clientsWriteToken = testClient.getClientCredentialsOAuthAccessToken(caller.getClientId(), SECRET, "clients.write");
+            mockMvc.perform(put("/oauth/clients/restricted/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + clientsWriteToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(request))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.client_id").value(clientId))
+                    .andDo(document("ClientAdminEndpointDocs/updateRestrictedClient-" + clientId,
+                            preprocessRequest(prettyPrint()), preprocessResponse(prettyPrint()),
+                            pathParameters(parameterWithName("client_id").required().description(
+                                    clientIdDescription + ". The identifiers `secret` and `clientjwt` also identify restricted clients here.")),
+                            requestHeaders(
+                                    headerWithName("Authorization").description(
+                                            "Bearer token containing `clients.write`, `clients.admin`, or UAA/zone-admin authority (such as `uaa.admin` or `zones.{zone.id}.admin`). This also applies when `client_id` is `secret` or `clientjwt`; `clients.secret` or `clients.trust` alone is insufficient."),
+                                    IDENTITY_ZONE_ID_HEADER,
+                                    IDENTITY_ZONE_SUBDOMAIN_HEADER),
+                            requestFields(idempotentFields),
+                            responseFields((FieldDescriptor[]) ArrayUtils.addAll(idempotentFields,
+                                    new FieldDescriptor[]{lastModifiedField}))));
+        } finally {
+            mockMvc.perform(delete("/oauth/clients/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + clientAdminToken))
+                    .andExpect(status().isOk());
+            mockMvc.perform(delete("/oauth/clients/{client_id}", caller.getClientId())
+                            .header("Authorization", "Bearer " + clientAdminToken))
+                    .andExpect(status().isOk());
+        }
     }
 
     @Test

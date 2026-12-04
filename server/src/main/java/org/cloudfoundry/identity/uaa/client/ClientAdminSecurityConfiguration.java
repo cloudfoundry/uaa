@@ -55,6 +55,11 @@ class ClientAdminSecurityConfiguration {
 
                     auth.requestMatchers(HttpMethod.GET, "/oauth/clients/meta", "/oauth/clients/*/meta").fullyAuthenticated();
 
+                    // "tx" is also a valid client ID; only these methods address that client rather than a batch.
+                    auth.requestMatchers(HttpMethod.GET, "/oauth/clients/tx").access(isAdminOrHasScopes("clients.read"));
+                    auth.requestMatchers(HttpMethod.PUT, "/oauth/clients/tx/secret").access(isAdminOrHasScopes("clients.secret"));
+                    auth.requestMatchers(HttpMethod.PUT, "/oauth/clients/tx/clientjwt").access(isAdminOrHasScopes("clients.trust"));
+
                     auth.requestMatchers("/oauth/clients/tx/**").access(isAdminOrHasScopes());
                     auth.requestMatchers(HttpMethod.PUT, "/oauth/clients/restricted/secret", "/oauth/clients/restricted/clientjwt").access(isAdminOrHasScopes("clients.write"));
 

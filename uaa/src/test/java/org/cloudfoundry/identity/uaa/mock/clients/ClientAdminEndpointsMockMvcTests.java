@@ -1349,10 +1349,38 @@ class ClientAdminEndpointsMockMvcTests {
                 .andExpect(status().isCreated());
         try {
             String clientsReadToken = createClientAndGetToken("clients.read");
+            mockMvc.perform(get("/oauth/clients/tx")
+                            .header("Authorization", "Bearer " + clientsReadToken)
+                            .accept(APPLICATION_JSON))
+                    .andExpect(status().isOk());
             mockMvc.perform(get("/oauth/clients/tx/meta")
                             .header("Authorization", "Bearer " + clientsReadToken)
                             .accept(APPLICATION_JSON))
                     .andExpect(status().isOk());
+        } finally {
+            deleteClient("tx");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"secret,clients.secret", "clientjwt,clients.trust"})
+    void updateCredentialsOfClientNamedTxUsesSingleClientScopes(String endpoint, String scope) throws Exception {
+        ClientDetailsModification txClient = createBaseClient("tx", SECRET, Collections.singleton("client_credentials"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(txClient)))
+                .andExpect(status().isCreated());
+        try {
+            String scopedToken = createClientAndGetToken(scope);
+            // The token is authorized for this route, but cannot change another client's credentials.
+            mockMvc.perform(put("/oauth/clients/tx/" + endpoint)
+                            .header("Authorization", "Bearer " + scopedToken)
+                            .accept(APPLICATION_JSON)
+                            .contentType(APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isBadRequest());
         } finally {
             deleteClient("tx");
         }

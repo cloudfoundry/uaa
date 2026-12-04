@@ -79,7 +79,8 @@ that changes the value (`PUT /oauth/clients/{id}`, `PUT /oauth/clients/tx` and t
 is accepted. A key set that is read from a `jwks_uri` or configured for a client in `uaa.yml` keeps the last key of a
 repeated `kid`, as before.
 The key set of a client is changed with `PUT /oauth/clients/{id}/clientjwt` (requiring `clients.trust`, `clients.admin`
-or the appropriate zone-admin authority). A general update of a client, `PUT /oauth/clients/{id}`, changes
+or the appropriate zone-admin authority). This also applies to a client named `tx`; batch transaction requests under
+`/oauth/clients/tx` remain admin-only. A general update of a client, `PUT /oauth/clients/{id}`, changes
 `client_jwt_config` and `jwt_creds` only for admin callers, callers with `clients.admin`, and callers with
 `clients.trust` for their own client. For other callers the stored `client_jwt_config` string stays byte-for-byte
 unchanged, including repeated keys and unknown fields. A value they send is ignored, also one that repeats a `kid`,
