@@ -27,6 +27,7 @@ import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -45,6 +46,7 @@ import static org.junit.Assert.assertSame;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -160,6 +162,22 @@ public class UserTokenGranterTest {
         assertEquals(refreshToken.getValue(), result.getAdditionalInformation().get(JTI));
         assertNull(result.getValue());
         verify(tokenStore).delete(eq(tokenId), anyInt(), eq(IdentityZoneHolder.get().getId()));
+    }
+
+    @Test
+    public void prepareForSerialization_whenAccessTokenWasRevokedConcurrently_returnsRefreshToken() {
+        DefaultOAuth2AccessToken token = new DefaultOAuth2AccessToken("access_token");
+        token.setAdditionalInformation(new HashMap<>());
+        token.setRefreshToken(new DefaultOAuth2RefreshToken("refresh_token"));
+        doThrow(new EmptyResultDataAccessException(1)).when(tokenStore)
+            .delete("access_token", 0, IdentityZoneHolder.get().getId());
+
+        DefaultOAuth2AccessToken result = granter.prepareForSerialization(token);
+
+        assertSame(token, result);
+        assertNull(result.getValue());
+        assertEquals("refresh_token", result.getAdditionalInformation().get(JTI));
+        verify(tokenStore).delete("access_token", 0, IdentityZoneHolder.get().getId());
     }
 
     @Test
