@@ -103,7 +103,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#jwttokensigning-alg) `jwt.token.signing-alg` | — (null)| Legacy signing algorithm|
 | [↪](#jwttokensigning-cert) `jwt.token.signing-cert` | — (null)| Legacy signing certificate|
 | [↪](#jwttokenrevocable) `jwt.token.revocable` | `false`| Make JWT tokens revocable|
-| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow tokens via query string|
+| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow `GET` and a query string on `/oauth/token` and `/check_token`|
 | [↪](#jwttokenpolicyactivekeyid) `jwt.token.policy.activeKeyId` | — (null)| Active signing key ID|
 | [↪](#jwttokenpolicykeys) `jwt.token.policy.keys` | `{}`| Map of signing keys|
 | [↪](#jwttokenpolicyaccesstokenvalidityseconds) `jwt.token.policy.accessTokenValiditySeconds` | falls back to global| Access token validity (s)|
@@ -950,8 +950,21 @@ token store, allowing them to be revoked before expiration.
 **Source:** `@Value("${jwt.token.queryString.enabled:true}")` in [`SpringServletXmlBeansConfiguration`](../server/src/main/java/org/cloudfoundry/identity/uaa/SpringServletXmlBeansConfiguration.java)
 **Type:** `boolean`
 
-When `true`, allows access tokens to be passed via query string parameters.
-Disable for increased security (tokens in query strings may be logged).
+When `true`, the `/oauth/token` endpoint also answers `GET` and accepts a query string on `POST`, and the
+`/check_token` endpoint accepts `GET` with the token in the query string.
+When `false`, both endpoints accept `POST` only and refuse a query string: a `GET` is answered with `405`, and a `POST`
+with a query string with `406` (`query_string_not_allowed`). Parameters in the form body of a `POST` work with either
+value.
+
+The cf CLI sends `login_hint` in the query string of the `POST` to `/oauth/token` when a user logs in with an origin
+(`cf login --origin`). Keep the setting `true` while such logins are in use.
+
+URLs can be recorded by proxies and other systems that log requests. gorouter logs the query string of `GET` requests unless
+`router.redact_query_parameters` is `hash` or `all`, and that setting acts on `GET` requests only: the query string of
+any other method is always logged.
+
+The setting does not apply to the `access_token` request parameter, which the protected endpoints accept when no bearer
+token is found in the `Authorization` header. That parameter is deprecated, see the note in [UAA-APIs.rst](UAA-APIs.rst).
 
 [Back to table](#jwt-token-policy)
 
