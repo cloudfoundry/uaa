@@ -62,6 +62,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.authentication.InternalAuthenticationServiceException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
@@ -764,6 +765,12 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
 
         String scope = token.getScope().toString();
         long now = timeService.getCurrentTimeMillis();
+        boolean isRefreshTokenOpaque = isOpaque || OPAQUE.getStringValue().equals(getActiveTokenPolicy().getRefreshTokenFormat());
+        boolean refreshTokenRevocable = isRefreshTokenOpaque || getActiveTokenPolicy().isJwtRevocable();
+        boolean storeRefreshToken = refreshToken != null && refreshTokenRevocable;
+        if (storeRefreshToken && tokenIdToBeDeleted != null) {
+            deleteRotatedRefreshToken(tokenIdToBeDeleted);
+        }
         if (isRevocable) {
             RevocableToken revocableAccessToken = new RevocableToken()
                 .setTokenId(tokenId)
@@ -779,10 +786,8 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
             tokenProvisioning.upsert(tokenId, revocableAccessToken, IdentityZoneHolder.get().getId());
         }
 
-        boolean isRefreshTokenOpaque = isOpaque || OPAQUE.getStringValue().equals(getActiveTokenPolicy().getRefreshTokenFormat());
-        boolean refreshTokenRevocable = isRefreshTokenOpaque || getActiveTokenPolicy().isJwtRevocable();
         boolean refreshTokenUnique = getActiveTokenPolicy().isRefreshTokenUnique();
-        if (refreshToken != null && refreshTokenRevocable) {
+        if (storeRefreshToken) {
             RevocableToken revocableRefreshToken = new RevocableToken()
                 .setTokenId(refreshToken.getJti())
                 .setClientId(clientId)
@@ -798,9 +803,6 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
                 tokenProvisioning.deleteRefreshTokensForClientAndUserId(clientId, userId, IdentityZoneHolder.get().getId());
             }
             tokenProvisioning.createIfNotExists(revocableRefreshToken, IdentityZoneHolder.get().getId());
-            if (tokenIdToBeDeleted != null) {
-                tokenProvisioning.delete(tokenIdToBeDeleted, -1, IdentityZoneHolder.getCurrentZoneId());
-            }
         }
 
         CompositeToken result = new CompositeToken(isOpaque ? tokenId : token.getValue());
@@ -811,6 +813,18 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         result.setTokenType(token.getTokenType());
         result.setRefreshToken(buildRefreshTokenResponse(refreshToken, isRefreshTokenOpaque));
         return result;
+    }
+
+    /**
+     * A rotated refresh token is used once. Of the requests that present it at the same time, only the one that
+     * deletes it gets new tokens. The others are refused as a later use is, before anything is stored for them.
+     */
+    private void deleteRotatedRefreshToken(String tokenId) {
+        try {
+            tokenProvisioning.delete(tokenId, -1, IdentityZoneHolder.getCurrentZoneId());
+        } catch (EmptyResultDataAccessException ignored) {
+            throw new TokenRevokedException("The token expired, was revoked, or the token ID is incorrect.");
+        }
     }
 
     private static OAuth2RefreshToken buildRefreshTokenResponse(CompositeExpiringOAuth2RefreshToken refreshToken, boolean isRefreshTokenOpaque) {

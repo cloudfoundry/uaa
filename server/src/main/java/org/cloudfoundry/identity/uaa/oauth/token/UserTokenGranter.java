@@ -25,6 +25,7 @@ import org.cloudfoundry.identity.uaa.oauth.provider.token.AbstractTokenGranter;
 import org.cloudfoundry.identity.uaa.oauth.provider.token.AuthorizationServerTokenServices;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -115,7 +116,11 @@ public class UserTokenGranter extends AbstractTokenGranter {
         //ensure that the ID is that of the refresh token
         token.getAdditionalInformation().put(ClaimConstants.JTI, token.getRefreshToken().getValue());
         //delete the access token from token store
-        tokenStore.delete(id, 0, IdentityZoneHolder.get().getId());
+        try {
+            tokenStore.delete(id, 0, IdentityZoneHolder.get().getId());
+        } catch (EmptyResultDataAccessException ignored) {
+            // A concurrent revoke already removed the access token.
+        }
         return token;
     }
 

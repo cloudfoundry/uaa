@@ -175,7 +175,10 @@ public class JdbcRevocableTokenProvisioning implements RevocableTokenProvisionin
     @Override
     public RevocableToken delete(String id, int version, String zoneId) {
         RevocableToken previous = retrieve(id, false, zoneId);
-        template.update(DELETE_QUERY, id, zoneId);
+        // another request can delete the token between the read and the delete; then this call has not deleted it
+        if (template.update(DELETE_QUERY, id, zoneId) == 0) {
+            throw new EmptyResultDataAccessException(1);
+        }
         return previous;
     }
 
