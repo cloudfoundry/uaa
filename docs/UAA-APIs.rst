@@ -3592,6 +3592,7 @@ Request         ``POST /oauth/clients/restricted``
 Request body    ClientDetails
 Response code   ``201 CREATED`` if successful, 400 if validation of restricted scopes fails
 Response body   ClientDetails - the newly created client
+Scope Required  ``clients.write``, ``clients.admin``, or UAA/zone-admin authority
 ==============  ===========================================================================
 
 
@@ -3601,9 +3602,17 @@ Updating Restricted Client: ``PUT /oauth/clients/restricted/{client_id}``
 ==============  ===========================================================================
 Request         ``PUT /oauth/clients/restricted/{client_id}``
 Request body    ClientDetails
-Response code   ``200 OK`` if successful, 400 if validation of restricted scopes fails
-Response body   ClientDetails - the newly created client
+Response code   ``200 OK`` if successful, 403 if required scope is missing,
+                400 if validation of restricted scopes fails
+Response body   ClientDetails - the updated client
+Scope Required  ``clients.write``, ``clients.admin``, or UAA/zone-admin authority
 ==============  ===========================================================================
+
+The update scope requirement also applies when ``client_id`` is ``secret`` or ``clientjwt``.
+These paths update restricted client details; they are not the secret-change or JWT-trust
+endpoints. A token containing only ``clients.secret`` or ``clients.trust`` is insufficient
+and receives ``403 Forbidden``. The same requirements apply to subdomain-based and
+``/z/{subdomain}`` zone-path requests.
 
 Client Metadata Administration APIs
 ===================================

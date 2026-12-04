@@ -54,8 +54,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -87,6 +89,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.mock.util.ClientDetailsHelper.arrayFromString;
@@ -522,6 +525,132 @@ class ClientAdminEndpointsMockMvcZonePathTests {
         UaaClientDetails c = new UaaClientDetails("zone-admin", "", "clients.read,openid", "client_credentials", "clients.read,clients.write,openid", "http://redirect.url");
         c.setClientSecret("zone-admin-secret");
         return c;
+    }
+
+    private static UaaClientDetails zoneClientWithClientAdminScopes() {
+        UaaClientDetails c = new UaaClientDetails("zone-clients-caller", "", "openid", "client_credentials", "clients.read,clients.write,clients.secret,clients.trust", "http://redirect.url");
+        c.setClientSecret("zone-clients-caller-secret");
+        return c;
+    }
+
+    private String createZoneWithClientAdminScopes() throws Exception {
+        String subdomain = generator.generate().toLowerCase();
+        MockMvcUtils.createOtherIdentityZoneAndReturnResult(subdomain, mockMvc, webApplicationContext, zoneClientWithClientAdminScopes(), IdentityZoneHolder.getCurrentZoneId());
+        return subdomain;
+    }
+
+    private String zoneCallerToken(ZoneResolutionMode mode, String subdomain, String scope) throws Exception {
+        return MockMvcUtilsZonePath.getClientCredentialsOAuthAccessToken(mode, mockMvc, "zone-clients-caller", "zone-clients-caller-secret", scope, subdomain, false);
+    }
+
+    private void createZoneClient(ZoneResolutionMode mode, String subdomain, String path, String clientId) throws Exception {
+        UaaClientDetails client = new UaaClientDetails(clientId, "", "openid", "client_credentials", "uaa.none");
+        client.setClientSecret(SECRET);
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.write"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isCreated());
+    }
+
+    private static Stream<Arguments> changeSecretTxCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of("/oauth/clients/tx/secret", "/oauth/clients/tx/secret/")
+                        .map(path -> Arguments.of(mode, path)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("changeSecretTxCases")
+    void in_zone_change_secret_tx_requires_admin(ZoneResolutionMode mode, String path) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "target");
+        String clientsSecretToken = zoneCallerToken(mode, subdomain, "clients.secret");
+        SecretChangeRequest[] request = {new SecretChangeRequest("target", null, "someothervalue")};
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + clientsSecretToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(request)))
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void in_zone_tx_endpoints_require_admin_for_any_method(ZoneResolutionMode mode) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PATCH, "/oauth/clients/tx/secret")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.secret"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content("[]"))
+                .andExpect(status().isForbidden());
+    }
+
+    private static Stream<Arguments> restrictedClientUpdateCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of(
+                        Arguments.of(mode, "secret", "clients.secret"),
+                        Arguments.of(mode, "clientjwt", "clients.trust")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("restrictedClientUpdateCases")
+    void in_zone_update_restricted_client_named_secret_or_clientjwt_requires_clients_write(ZoneResolutionMode mode, String clientId, String deniedScope) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients/restricted", clientId);
+        UaaClientDetails client = new UaaClientDetails(clientId, "", "openid", "client_credentials", "uaa.none");
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/restricted/" + clientId)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, deniedScope))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/restricted/" + clientId)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.write"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void in_zone_get_metadata_of_client_named_tx_requires_only_authentication(ZoneResolutionMode mode) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "tx");
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.GET, "/oauth/clients/tx")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.read"))
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk());
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.GET, "/oauth/clients/tx/meta")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.read"))
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk());
+    }
+
+    private static Stream<Arguments> txClientCredentialCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of(
+                        Arguments.of(mode, "secret", "clients.secret"),
+                        Arguments.of(mode, "clientjwt", "clients.trust")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("txClientCredentialCases")
+    void in_zone_update_credentials_of_client_named_tx_uses_single_client_scopes(ZoneResolutionMode mode, String endpoint, String scope) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "tx");
+        // The token is authorized for this route, but cannot change another client's credentials.
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/tx/" + endpoint)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, scope))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
     }
 
     @ParameterizedTest

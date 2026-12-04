@@ -102,6 +102,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -1251,6 +1252,156 @@ class ClientAdminEndpointsMockMvcTests {
                     .andExpect(content().contentType(APPLICATION_JSON))
                     .andExpect(content().string("{\"error\":\"invalid_client\",\"error_description\":\"Bad request. Not permitted to change another client's secret\"}"));
         }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/oauth/clients/tx/secret", "/oauth/clients/tx/secret/"})
+        void changeSecretTxRequiresAdmin(String url) throws Exception {
+            SecretChangeRequest[] request = {new SecretChangeRequest("foobar", null, "someothervalue")};
+            MockHttpServletRequestBuilder changeSecretTxPost = post(url)
+                    .headers(zoneSeeder.getZoneSubdomainRequestHeader())
+                    .with(httpBearer(userAccessToken))
+                    .accept(APPLICATION_JSON)
+                    .contentType(APPLICATION_JSON)
+                    .content(JsonUtils.writeValueAsString(request));
+            mockMvc.perform(changeSecretTxPost)
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void txEndpointsRequireAdminForAnyMethod() throws Exception {
+            MockHttpServletRequestBuilder changeSecretTxPatch = patch("/oauth/clients/tx/secret")
+                    .headers(zoneSeeder.getZoneSubdomainRequestHeader())
+                    .with(httpBearer(userAccessToken))
+                    .accept(APPLICATION_JSON)
+                    .contentType(APPLICATION_JSON)
+                    .content("[]");
+            mockMvc.perform(changeSecretTxPatch)
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void updateRestrictedClientNamedSecretRequiresClientsWrite() throws Exception {
+            UaaClientDetails client = new UaaClientDetails("secret", null, "openid", "client_credentials", null);
+            MockHttpServletRequestBuilder updateRestrictedPut = put("/oauth/clients/restricted/secret")
+                    .headers(zoneSeeder.getZoneSubdomainRequestHeader())
+                    .with(httpBearer(userAccessToken))
+                    .accept(APPLICATION_JSON)
+                    .contentType(APPLICATION_JSON)
+                    .content(JsonUtils.writeValueAsString(client));
+            mockMvc.perform(updateRestrictedPut)
+                    .andExpect(status().isForbidden());
+        }
+    }
+
+    @Test
+    void updateRestrictedClientNamedClientJwtRequiresClientsWrite() throws Exception {
+        List<String> authorities = Collections.singletonList("clients.trust");
+        ClientDetailsModification trustClient = createBaseClient(null, SECRET, Collections.singleton("client_credentials"), authorities, null);
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(trustClient)))
+                .andExpect(status().isCreated());
+        String clientsTrustToken = testClient.getClientCredentialsOAuthAccessToken(trustClient.getClientId(), SECRET, "clients.trust");
+
+        UaaClientDetails client = new UaaClientDetails("clientjwt", null, "openid", "client_credentials", null);
+        MockHttpServletRequestBuilder updateRestrictedPut = put("/oauth/clients/restricted/clientjwt")
+                .header("Authorization", "Bearer " + clientsTrustToken)
+                .accept(APPLICATION_JSON)
+                .contentType(APPLICATION_JSON)
+                .content(JsonUtils.writeValueAsString(client));
+        mockMvc.perform(updateRestrictedPut)
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"secret", "clientjwt"})
+    void updateRestrictedClientNamedSecretOrClientJwtWithClientsWrite(String clientId) throws Exception {
+        ClientDetailsModification restrictedClient = createBaseClient(clientId, SECRET, Collections.singleton("client_credentials"), null, Collections.singletonList("openid"));
+        mockMvc.perform(post("/oauth/clients/restricted")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(restrictedClient)))
+                .andExpect(status().isCreated());
+        try {
+            String clientsWriteToken = createClientAndGetToken("clients.write");
+            mockMvc.perform(put("/oauth/clients/restricted/" + clientId)
+                            .header("Authorization", "Bearer " + clientsWriteToken)
+                            .accept(APPLICATION_JSON)
+                            .contentType(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(restrictedClient)))
+                    .andExpect(status().isOk());
+        } finally {
+            deleteClient(clientId);
+        }
+    }
+
+    @Test
+    void getMetadataOfClientNamedTxRequiresOnlyAuthentication() throws Exception {
+        ClientDetailsModification txClient = createBaseClient("tx", SECRET, Collections.singleton("client_credentials"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(txClient)))
+                .andExpect(status().isCreated());
+        try {
+            String clientsReadToken = createClientAndGetToken("clients.read");
+            mockMvc.perform(get("/oauth/clients/tx")
+                            .header("Authorization", "Bearer " + clientsReadToken)
+                            .accept(APPLICATION_JSON))
+                    .andExpect(status().isOk());
+            mockMvc.perform(get("/oauth/clients/tx/meta")
+                            .header("Authorization", "Bearer " + clientsReadToken)
+                            .accept(APPLICATION_JSON))
+                    .andExpect(status().isOk());
+        } finally {
+            deleteClient("tx");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"secret,clients.secret", "clientjwt,clients.trust"})
+    void updateCredentialsOfClientNamedTxUsesSingleClientScopes(String endpoint, String scope) throws Exception {
+        ClientDetailsModification txClient = createBaseClient("tx", SECRET, Collections.singleton("client_credentials"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(txClient)))
+                .andExpect(status().isCreated());
+        try {
+            String scopedToken = createClientAndGetToken(scope);
+            // The token is authorized for this route, but cannot change another client's credentials.
+            mockMvc.perform(put("/oauth/clients/tx/" + endpoint)
+                            .header("Authorization", "Bearer " + scopedToken)
+                            .accept(APPLICATION_JSON)
+                            .contentType(APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isBadRequest());
+        } finally {
+            deleteClient("tx");
+        }
+    }
+
+    private String createClientAndGetToken(String authority) throws Exception {
+        ClientDetailsModification client = createBaseClient(null, SECRET, Collections.singleton("client_credentials"), Collections.singletonList(authority), Collections.singletonList("openid"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isCreated());
+        return testClient.getClientCredentialsOAuthAccessToken(client.getClientId(), SECRET, authority);
+    }
+
+    private void deleteClient(String clientId) throws Exception {
+        mockMvc.perform(delete("/oauth/clients/" + clientId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk());
     }
 
     @Test
