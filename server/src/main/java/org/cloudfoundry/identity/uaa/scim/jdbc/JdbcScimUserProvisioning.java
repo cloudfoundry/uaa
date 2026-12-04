@@ -271,6 +271,12 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
     @Override
     public ScimUser create(final ScimUser user, String zoneId) {
         UserConfig userConfig = getUserConfig(zoneId);
+        String aliasZoneId = user.getAliasZid();
+        // The first user of an alias pair must reserve both limited zones before either insert.
+        // The alias user itself already has an alias ID and only needs its own zone lock.
+        boolean lockAliasZone = hasUserLimit(userConfig) && hasText(aliasZoneId)
+                && !hasText(user.getAliasId()) && !aliasZoneId.equals(zoneId)
+                && hasUserLimit(getUserConfig(aliasZoneId));
         final String id;
         if (hasUserLimit(userConfig)) {
             // Serialize creates in the zone so that the user count and the insert cannot interleave.
@@ -282,8 +288,12 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
                     }
                     return null;
                 });
-                if (jdbcTemplate.queryForList(LOCK_ZONE_FOR_USER_LIMIT, String.class, zoneId).isEmpty()) {
-                    throw new InvalidScimResourceException("Invalid identity zone id: %s".formatted(zoneId));
+                if (lockAliasZone && aliasZoneId.compareTo(zoneId) < 0) {
+                    lockZoneForUserLimit(aliasZoneId);
+                }
+                lockZoneForUserLimit(zoneId);
+                if (lockAliasZone && aliasZoneId.compareTo(zoneId) > 0) {
+                    lockZoneForUserLimit(aliasZoneId);
                 }
                 return insertUser(user, zoneId, userConfig);
             });
@@ -291,6 +301,12 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
             id = insertUser(user, zoneId, userConfig);
         }
         return retrieve(id, zoneId);
+    }
+
+    private void lockZoneForUserLimit(String zoneId) {
+        if (jdbcTemplate.queryForList(LOCK_ZONE_FOR_USER_LIMIT, String.class, zoneId).isEmpty()) {
+            throw new InvalidScimResourceException("Invalid identity zone id: %s".formatted(zoneId));
+        }
     }
 
     private String insertUser(final ScimUser user, String zoneId, UserConfig userConfig) {

@@ -16,6 +16,7 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeoutException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -203,6 +205,36 @@ class JdbcScimUserProvisioningUserLimitTests {
 
         verify(spiedJdbcTemplate).queryForList(eq(JdbcScimUserProvisioning.LOCK_ZONE_FOR_USER_LIMIT), eq(String.class), eq(zone.getId()));
         assertThat(userProvisioning.getUsersCountForZone(zone.getId())).isOne();
+    }
+
+    @Test
+    void create_withAliasInAnotherLimitedZone_locksZonesInSameOrderFromEitherSide() {
+        String otherZoneId = "alias-limit-" + UUID.randomUUID().toString().substring(0, 8);
+        IdentityZone otherZone = MultitenancyFixture.identityZone(otherZoneId, otherZoneId);
+        otherZone.getConfig().getUserConfig().setMaxUsers(MAX_USERS);
+        zoneProvisioning.create(otherZone);
+        try {
+            JdbcTemplate spiedJdbcTemplate = spy(jdbcTemplate);
+            JdbcScimUserProvisioning provisioning = newProvisioning(new NamedParameterJdbcTemplate(spiedJdbcTemplate), null);
+            ScimUser first = newUser();
+            first.setAliasZid(otherZoneId);
+            provisioning.create(first, zone.getId());
+
+            ScimUser second = newUser();
+            second.setAliasZid(zone.getId());
+            provisioning.create(second, otherZoneId);
+
+            String lowerZoneId = zone.getId().compareTo(otherZoneId) < 0 ? zone.getId() : otherZoneId;
+            String higherZoneId = zone.getId().compareTo(otherZoneId) < 0 ? otherZoneId : zone.getId();
+            InOrder locks = inOrder(spiedJdbcTemplate);
+            for (int i = 0; i < 2; i++) {
+                locks.verify(spiedJdbcTemplate).queryForList(JdbcScimUserProvisioning.LOCK_ZONE_FOR_USER_LIMIT, String.class, lowerZoneId);
+                locks.verify(spiedJdbcTemplate).queryForList(JdbcScimUserProvisioning.LOCK_ZONE_FOR_USER_LIMIT, String.class, higherZoneId);
+            }
+        } finally {
+            jdbcTemplate.update("delete from users where identity_zone_id = ?", otherZoneId);
+            jdbcTemplate.update("delete from identity_zone where id = ?", otherZoneId);
+        }
     }
 
     @Test

@@ -35,6 +35,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Collections;
@@ -81,6 +82,8 @@ class ScimUserEndpointsAliasTests {
     @Mock
     private PlatformTransactionManager transactionManager;
     @Mock
+    private TransactionStatus transactionStatus;
+    @Mock
     private ApplicationEventPublisher applicationEventPublisher;
 
     private ScimUserEndpoints scimUserEndpoints;
@@ -89,6 +92,7 @@ class ScimUserEndpointsAliasTests {
 
     @BeforeEach
     void setUp() {
+        lenient().when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(transactionStatus);
         final TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
         final ScimUserService scimUserService = new ScimUserService(
                 scimUserAliasHandler,

@@ -60,7 +60,6 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
@@ -143,7 +142,7 @@ class ScimUserBootstrapTests {
                 scimUserAliasHandler,
                 jdbcScimUserProvisioning,
                 identityZoneManager,
-                new TransactionTemplate(), // not required since alias is disabled
+                transactionTemplate,
                 false
         );
         scimUserEndpoints = new ScimUserEndpoints(
@@ -159,7 +158,7 @@ class ScimUserBootstrapTests {
                 jdbcScimGroupMembershipManager,
                 scimUserService,
                 null,
-                new TransactionTemplate(), // not required since alias is disabled
+                transactionTemplate,
                 false,
                 5
         );
@@ -578,12 +577,11 @@ class ScimUserBootstrapTests {
 
     private ScimUserService buildScimUserServiceAliasEnabled() {
         final ScimUserAliasHandler aliasHandlerAliasEnabled = buildScimUserAliasHandlerAliasEnabled();
-        final TransactionTemplate txTemplate = new TransactionTemplate(mock(PlatformTransactionManager.class));
         return new ScimUserService(
                 aliasHandlerAliasEnabled,
                 jdbcScimUserProvisioning,
                 identityZoneManager,
-                txTemplate,
+                transactionTemplate,
                 true
         );
     }
@@ -1341,4 +1339,3 @@ class ScimUserBootstrapTests {
         verify(bootstrap, never()).updateUser(any(), eq(user));
     }
 }
-
