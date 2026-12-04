@@ -81,7 +81,7 @@ public class AuthorizationCodeTokenGranter extends AbstractTokenGranter {
             try {
                 if (!pkceService.checkAndValidate(storedAuth.getOAuth2Request().getRequestParameters(), codeVerifier, client)) {
                     // has PkceValidation service and validation failed
-                    throw new InvalidGrantException("Invalid code verifier: " + codeVerifier);
+                    throw new InvalidGrantException("Invalid code verifier");
                 }
             } catch (PkceValidationException exception) {
                 // during the validation one of the PKCE parameters missing
@@ -135,6 +135,6 @@ public class AuthorizationCodeTokenGranter extends AbstractTokenGranter {
 
     private static OAuth2Authentication getStoredCodeAuthentication(AuthorizationCodeServices authorizationCodeServices, String authorizationCode) {
         return Optional.ofNullable(authorizationCodeServices.consumeAuthorizationCode(authorizationCode)).orElseThrow(
-                () -> new InvalidGrantException("Invalid authorization code: " + authorizationCode));
+                () -> new InvalidGrantException("Invalid authorization code"));
     }
 }

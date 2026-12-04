@@ -39,7 +39,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidGrantException;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
-import org.cloudfoundry.identity.uaa.oauth.common.util.SerializationUtils;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
@@ -50,12 +49,13 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 
 @Component("authorizationCodeServices")
@@ -77,9 +77,11 @@ public class UaaTokenStore implements AuthorizationCodeServices {
 
     protected static Logger logger = LoggerFactory.getLogger(UaaTokenStore.class);
 
-    private static final String SQL_SELECT_STATEMENT = "select code, user_id, client_id, expiresat, created, authentication from oauth_code where code = ?";
+    // A code is redeemed in the zone that issued it. Rows without expiresat are codes of the old store: they are not
+    // redeemed, and SQL_CLEAN_STATEMENT removes them.
+    private static final String SQL_SELECT_STATEMENT = "select code, user_id, client_id, expiresat, authentication from oauth_code where code = ? and identity_zone_id = ? and expiresat > 0";
     private static final String SQL_INSERT_STATEMENT = "insert into oauth_code (code, user_id, client_id, expiresat, authentication, identity_zone_id) values (?, ?, ?, ?, ?, ?)";
-    private static final String SQL_DELETE_STATEMENT = "delete from oauth_code where code = ?";
+    private static final String SQL_DELETE_STATEMENT = "delete from oauth_code where code = ? and identity_zone_id = ?";
     private static final String SQL_EXPIRE_STATEMENT = "delete from oauth_code where expiresat > 0 AND expiresat < ?";
     private static final String SQL_CLEAN_STATEMENT = "delete from oauth_code where created < ? and expiresat = 0";
 
@@ -140,25 +142,30 @@ public class UaaTokenStore implements AuthorizationCodeServices {
     public OAuth2Authentication consumeAuthorizationCode(String code) throws InvalidGrantException {
         performExpirationCleanIfEnoughTimeHasElapsed();
         JdbcTemplate template = new JdbcTemplate(dataSource);
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
         try {
-            TokenCode tokenCode = (TokenCode) template.queryForObject(SQL_SELECT_STATEMENT, rowMapper, code);
+            TokenCode tokenCode = (TokenCode) template.queryForObject(SQL_SELECT_STATEMENT, rowMapper, code, zoneId);
             if (tokenCode != null) {
-                int deletedRows = template.update(SQL_DELETE_STATEMENT, code);
+                int deletedRows = template.update(SQL_DELETE_STATEMENT, code, zoneId);
                 if (deletedRows != 1) {
-                    throw new InvalidGrantException("Invalid authorization code: " + code);
+                    throw new InvalidGrantException("Invalid authorization code");
                 }
                 
                 if (tokenCode.isExpired()) {
                     logger.debug("[oauth_code] Found code, but it expired:{}", tokenCode);
-                    throw new InvalidGrantException("Authorization code expired: " + code);
+                    throw new InvalidGrantException("Authorization code expired");
                 } else {
-                    return tokenCode.deserialize();
+                    try {
+                        return tokenCode.deserialize();
+                    } catch (JsonUtils.JsonUtilException | IllegalArgumentException e) {
+                        throw new InvalidGrantException("Invalid authorization code", e);
+                    }
                 }
             }
         } catch (EmptyResultDataAccessException _) {
             // ignore
         }
-        throw new InvalidGrantException("Invalid authorization code: " + code);
+        throw new InvalidGrantException("Invalid authorization code");
     }
 
     protected byte[] serializeOauth2Authentication(OAuth2Authentication auth2Authentication) {
@@ -192,37 +199,90 @@ public class UaaTokenStore implements AuthorizationCodeServices {
     protected OAuth2Authentication deserializeOauth2Authentication(byte[] data) {
         Map<String, Object> map = JsonUtils.readValue(data, new TypeReference<Map<String, Object>>() {
         });
-        Authentication userAuthentication = null;
-        if (map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION) != null) {
-            userAuthentication = JsonUtils.readValue((String) map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION), UaaAuthentication.class);
-        } else if (map.get(USER_AUTHENTICATION_UAA_PRINCIPAL) != null) {
-            UaaPrincipal principal = JsonUtils.readValue((String) map.get(USER_AUTHENTICATION_UAA_PRINCIPAL), UaaPrincipal.class);
-            Collection<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings((Collection<String>) map.get(USER_AUTHENTICATION_AUTHORITIES));
-            userAuthentication = new UaaAuthentication(principal, (List<? extends GrantedAuthority>) authorities, UaaAuthenticationDetails.UNKNOWN);
+        if (map == null) {
+            throw new InvalidGrantException("Invalid authorization code");
         }
 
-        Map<String, String> requestParameters = (Map<String, String>) map.get(OAUTH2_REQUEST_PARAMETERS);
-        String clientId = (String) map.get(OAUTH2_REQUEST_CLIENT_ID);
-        Collection<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings((Collection<String>) map.get(OAUTH2_REQUEST_AUTHORITIES));
-        boolean approved = (boolean) map.get(OAUTH2_REQUEST_APPROVED);
-        Collection<String> scope = (Collection<String>) map.get(OAUTH2_REQUEST_SCOPE);
-        Collection<String> resourceIds = (Collection<String>) map.get(OAUTH2_REQUEST_RESOURCE_IDS);
-        String redirectUri = (String) map.get(OAUTH2_REQUEST_REDIRECT_URI);
-        Collection<String> responseTypes = (Collection<String>) map.get(OAUTH2_REQUEST_RESPONSE_TYPES);
+        Map<String, String> requestParameters = readStringMap(map.get(OAUTH2_REQUEST_PARAMETERS));
+        String clientId = readRequiredValue(map.get(OAUTH2_REQUEST_CLIENT_ID), String.class);
+        if (!JsonUtils.hasText(clientId)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        List<? extends GrantedAuthority> authorities = UaaStringUtils.getAuthoritiesFromStrings(
+                readStringList(map.get(OAUTH2_REQUEST_AUTHORITIES)));
+        boolean approved = readRequiredValue(map.get(OAUTH2_REQUEST_APPROVED), Boolean.class);
+        Set<String> scope = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_SCOPE)));
+        Set<String> resourceIds = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_RESOURCE_IDS)));
+        Object redirectValue = map.get(OAUTH2_REQUEST_REDIRECT_URI);
+        String redirectUri = redirectValue == null ? null : readRequiredValue(redirectValue, String.class);
+        Set<String> responseTypes = new HashSet<>(readStringList(map.get(OAUTH2_REQUEST_RESPONSE_TYPES)));
+
+        Authentication userAuthentication = null;
+        if (map.containsKey(USER_AUTHENTICATION_UAA_AUTHENTICATION)) {
+            userAuthentication = readRequiredUserData(map.get(USER_AUTHENTICATION_UAA_AUTHENTICATION), UaaAuthentication.class);
+        } else if (map.containsKey(USER_AUTHENTICATION_UAA_PRINCIPAL)) {
+            UaaPrincipal principal = readRequiredUserData(map.get(USER_AUTHENTICATION_UAA_PRINCIPAL), UaaPrincipal.class);
+            List<? extends GrantedAuthority> userAuthorities = UaaStringUtils.getAuthoritiesFromStrings(
+                    readStringList(map.get(USER_AUTHENTICATION_AUTHORITIES)));
+            userAuthentication = new UaaAuthentication(principal, userAuthorities, UaaAuthenticationDetails.UNKNOWN);
+        } else if (map.containsKey(USER_AUTHENTICATION_AUTHORITIES)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
 
         OAuth2Request request = new OAuth2Request(
                 requestParameters,
                 clientId,
                 authorities,
                 approved,
-                new HashSet<>(scope),
-                new HashSet<>(resourceIds),
+                scope,
+                resourceIds,
                 redirectUri,
-                new HashSet<>(responseTypes),
+                responseTypes,
                 new HashMap<String, Serializable>()
         );
 
         return new OAuth2Authentication(request, userAuthentication);
+    }
+
+    private static <T> T readRequiredValue(Object value, Class<T> type) {
+        if (!type.isInstance(value)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        return type.cast(value);
+    }
+
+    private static List<String> readStringList(Object value) {
+        if (!(value instanceof Collection<?> values)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        List<String> result = new ArrayList<>(values.size());
+        for (Object element : values) {
+            result.add(readRequiredValue(element, String.class));
+        }
+        return result;
+    }
+
+    private static Map<String, String> readStringMap(Object value) {
+        if (!(value instanceof Map<?, ?> values)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        Map<String, String> result = new HashMap<>();
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            result.put(readRequiredValue(entry.getKey(), String.class), readRequiredValue(entry.getValue(), String.class));
+        }
+        return result;
+    }
+
+    private static <T> T readRequiredUserData(Object value, Class<T> type) {
+        // Only an absent user-data field represents a client-only authorization.
+        if (!(value instanceof String json) || !JsonUtils.hasText(json)) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        T result = JsonUtils.readValue(json, type);
+        if (result == null) {
+            throw new InvalidGrantException("Invalid authorization code");
+        }
+        return result;
     }
 
     protected void performExpirationCleanIfEnoughTimeHasElapsed() {
@@ -270,23 +330,14 @@ public class UaaTokenStore implements AuthorizationCodeServices {
             String userid = rs.getString(pos++);
             String clientId = rs.getString(pos++);
             long expiresat = rs.getLong(pos++);
-            Instant created = rs.getTimestamp(pos++).toInstant();
             byte[] authentication = rs.getBytes(pos++);
 
-            if (expiresat == 0) {
-                return new LegacyTokenCode(code, userid, created, clientId, authentication);
-            } else {
-                return new NewTokenCode(code, userid, Instant.ofEpochMilli(expiresat), clientId, authentication);
-            }
+            return new NewTokenCode(code, userid, Instant.ofEpochMilli(expiresat), clientId, authentication);
         }
     }
 
-    public TokenCode createTokenCodeForTesting(String code, String userId, String clientId, Optional<Instant> expiresAt, Instant created, byte[] authentication) {
-        if (expiresAt.isPresent()) {
-            return new NewTokenCode(code, userId, expiresAt.get(), clientId, authentication);
-        } else {
-            return new LegacyTokenCode(code, userId, created, clientId, authentication);
-        }
+    public TokenCode createTokenCodeForTesting(String code, String userId, String clientId, Instant expiresAt, byte[] authentication) {
+        return new NewTokenCode(code, userId, expiresAt, clientId, authentication);
     }
 
     protected abstract class TokenCode {
@@ -356,32 +407,4 @@ public class UaaTokenStore implements AuthorizationCodeServices {
         }
     }
 
-    protected  class LegacyTokenCode extends TokenCode {
-        private final Instant created;
-
-        public LegacyTokenCode(String code, String userId, Instant created, String clientId, byte[] authentication) {
-            super(code, userId, clientId, authentication);
-            this.created = created;
-        }
-
-        @Override
-        boolean isExpired() {
-            return timeService.getCurrentInstant().minus(getExpirationTime()).isAfter(created);
-        }
-
-        @Override
-        public String toString() {
-            return "TokenCode{" +
-                    ", code='" + getCode() + '\'' +
-                    ", userId='" + getUserId() + '\'' +
-                    ", clientId='" + getClientId() + '\'' +
-                    ", created=" + created +
-                    '}';
-        }
-
-        @Override
-        public OAuth2Authentication deserialize() {
-            return SerializationUtils.deserialize(getAuthentication());
-        }
-    }
 }

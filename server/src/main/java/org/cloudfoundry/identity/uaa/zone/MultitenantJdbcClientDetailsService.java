@@ -19,12 +19,16 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.InvalidDataAccessResourceUsageException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.support.JdbcUtils;
+import org.springframework.jdbc.support.MetaDataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -33,7 +37,9 @@ import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.springframework.stereotype.Component;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
+import tools.jackson.core.type.TypeReference;
 
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -41,8 +47,10 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static java.util.Collections.emptySet;
@@ -102,6 +110,38 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private static final String DEFAULT_UPDATE_CLIENT_JWT_CONFIG_STATEMENT =
             BASE_UPDATE_STATEMENT + "client_jwt_config = ? where client_id = ? and identity_zone_id = ?";
 
+    static final String SELECT_CLIENT_JWT_STATE_STATEMENT =
+            "select client_jwt_config, additional_information from oauth_client_details where client_id = ? and identity_zone_id = ?";
+
+    // Both credential stores must still match the same snapshot before either is written. The comparisons are
+    // null-safe because client_jwt_config and additional_information can both be null.
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and client_jwt_config is not distinct from ?
+            and additional_information is not distinct from ?""";
+
+    // HSQLDB cannot compare CLOBs directly and needs explicit parameter types for IS NOT DISTINCT FROM.
+    // Its maximum VARCHAR length covers every snapshot that can be read into a Java String without truncation.
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and cast(client_jwt_config as varchar(2147483647)) is not distinct from cast(? as varchar(2147483647))
+            and additional_information is not distinct from cast(? as varchar(4096))""";
+
+    // MySQL and MariaDB compare two strings by the collation of the column, and the default one ignores case and accents
+    // (older ones also trailing spaces). This one compares the two values as their UTF-8 bytes, whatever the character
+    // set of the column and of the connection.
+    static final String UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT = """
+            update oauth_client_details set client_jwt_config = ?, additional_information = ?
+            where client_id = ? and identity_zone_id = ?
+            and cast(convert(client_jwt_config using utf8mb4) as binary)
+            <=> cast(convert(? using utf8mb4) as binary)
+            and cast(convert(additional_information using utf8mb4) as binary)
+            <=> cast(convert(? using utf8mb4) as binary)""";
+
+    private static final int MAX_CLIENT_JWT_DELETE_ATTEMPTS = 5;
+
     static final String DEFAULT_DELETE_STATEMENT =
             "delete from oauth_client_details where client_id = ? and identity_zone_id = ?";
 
@@ -118,6 +158,9 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private final JdbcTemplate jdbcTemplate;
 
     private JdbcListFactory listFactory;
+
+    // Chosen on first use by the database, see updateUnchangedClientJwtStateStatement().
+    private volatile String cachedUpdateUnchangedClientJwtStateStatement;
 
     public MultitenantJdbcClientDetailsService(
             final NamedParameterJdbcTemplate jdbcTemplate,
@@ -351,11 +394,138 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     @Override
     public void deleteClientJwtCredential(String clientId, ClientJwtCredential keyConfig, String zoneId) throws NoSuchClientException {
-        UaaClientDetails uaaUaaClientDetails = (UaaClientDetails) loadClientByClientId(clientId, zoneId);
-        ClientJwtConfiguration existingConfig = uaaUaaClientDetails != null ? ClientJwtConfiguration.readValue(uaaUaaClientDetails) : null;
         ClientJwtConfiguration clientJwtConfiguration = new ClientJwtConfiguration(List.of(keyConfig));
-        ClientJwtConfiguration result = ClientJwtConfiguration.delete(existingConfig, clientJwtConfiguration);
-        updateClientJwtConfig(clientId, result != null ? JsonUtils.writeValueAsString(result) : null, zoneId);
+        for (int attempt = 0; attempt < MAX_CLIENT_JWT_DELETE_ATTEMPTS; attempt++) {
+            ClientJwtState stored = readClientJwtState(clientId, zoneId);
+            ClientJwtConfiguration result = ClientJwtConfiguration.delete(
+                    ClientJwtConfiguration.readValue(stored.clientJwtConfig()), clientJwtConfiguration);
+            String clientJwtConfig = result != null ? JsonUtils.writeValueAsString(result) : null;
+            String additionalInformation = withoutOlderJwtCredential(stored.additionalInformation(), keyConfig);
+            if (additionalInformation == null) {
+                additionalInformation = stored.additionalInformation();
+            }
+            if (Objects.equals(clientJwtConfig, stored.clientJwtConfig())
+                    && Objects.equals(additionalInformation, stored.additionalInformation())) {
+                return;
+            }
+            // A concurrent writer invalidates the entire snapshot. Re-read and reapply the deletion rather than
+            // letting the two stores retain different deletions and restore credentials when merged for authentication.
+            if (jdbcTemplate.update(updateUnchangedClientJwtStateStatement(), clientJwtConfig, additionalInformation,
+                    clientId, zoneId, stored.clientJwtConfig(), stored.additionalInformation()) == 1) {
+                return;
+            }
+        }
+        throw new OptimisticLockingFailureException("Client JWT configuration changed concurrently; retry the request");
+    }
+
+    private record ClientJwtState(String clientJwtConfig, String additionalInformation) {
+    }
+
+    private ClientJwtState readClientJwtState(String clientId, String zoneId) {
+        try {
+            return jdbcTemplate.queryForObject(SELECT_CLIENT_JWT_STATE_STATEMENT,
+                    (rs, _) -> new ClientJwtState(rs.getString(1), rs.getString(2)), clientId, zoneId);
+        } catch (EmptyResultDataAccessException _) {
+            throw new NoSuchClientException("No client with requested id: " + clientId);
+        }
+    }
+
+    private String updateUnchangedClientJwtStateStatement() {
+        String statement = cachedUpdateUnchangedClientJwtStateStatement;
+        if (statement == null) {
+            try {
+                statement = updateUnchangedClientJwtStateStatementFor(
+                        JdbcUtils.extractDatabaseMetaData(jdbcTemplate.getDataSource(), DatabaseMetaData::getDatabaseProductName));
+            } catch (MetaDataAccessException e) {
+                throw new DataAccessResourceFailureException("Could not determine the database product", e);
+            }
+            cachedUpdateUnchangedClientJwtStateStatement = statement;
+        }
+        return statement;
+    }
+
+    /**
+     * Chooses a complete statement; it never builds one. MySQL and MariaDB get a byte-exact comparison independent
+     * of column collation, HSQLDB casts its CLOB column to VARCHAR, and PostgreSQL uses the standard comparison.
+     */
+    static String updateUnchangedClientJwtStateStatementFor(String databaseProductName) {
+        if ("MySQL".equalsIgnoreCase(databaseProductName) || "MariaDB".equalsIgnoreCase(databaseProductName)) {
+            return UPDATE_UNCHANGED_CLIENT_JWT_STATE_BYTE_EXACT_STATEMENT;
+        }
+        if ("HSQL Database Engine".equalsIgnoreCase(databaseProductName)) {
+            return UPDATE_UNCHANGED_CLIENT_JWT_STATE_HSQLDB_STATEMENT;
+        }
+        return UPDATE_UNCHANGED_CLIENT_JWT_STATE_STATEMENT;
+    }
+
+    /**
+     * Older UAA versions kept federated credentials as jwt_creds in the additional information, at the top level or in
+     * a client_jwt_config map. They are still in effect (see UaaClient), so a delete removes the credential there too.
+     * Other entries and keys stay as they are.
+     *
+     * @return the additional information without the credential, or null if it does not contain the credential
+     */
+    private static String withoutOlderJwtCredential(String storedAdditionalInformation, ClientJwtCredential credential) {
+        if (!StringUtils.hasText(storedAdditionalInformation)) {
+            return null;
+        }
+        Map<String, Object> additionalInformation;
+        try {
+            additionalInformation = JsonUtils.readValue(storedAdditionalInformation, new TypeReference<LinkedHashMap<String, Object>>() {
+            });
+        } catch (JsonUtils.JsonUtilException _) {
+            // not read for client authentication either
+            return null;
+        }
+        if (additionalInformation == null) {
+            return null;
+        }
+        boolean removed = removeJwtCredential(additionalInformation, credential);
+        if (additionalInformation.get("client_jwt_config") instanceof Map<?, ?> nested) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> nestedCopy = new LinkedHashMap<>((Map<String, Object>) nested);
+            if (removeJwtCredential(nestedCopy, credential)) {
+                removed = true;
+                if (nestedCopy.isEmpty()) {
+                    additionalInformation.remove("client_jwt_config");
+                } else {
+                    additionalInformation.put("client_jwt_config", nestedCopy);
+                }
+            }
+        }
+        return removed ? JsonUtils.writeValueAsString(additionalInformation) : null;
+    }
+
+    /**
+     * Removes the credential from the jwt_creds value of the map, matched as for client_jwt_config. The remaining
+     * credentials keep the form of the value, a list or a JSON string.
+     *
+     * @return true if the value contained the credential
+     */
+    private static boolean removeJwtCredential(Map<String, Object> map, ClientJwtCredential credential) {
+        Object value = map.get(ClientJwtConfiguration.JWT_CREDS);
+        ClientJwtConfiguration stored;
+        try {
+            stored = ClientJwtConfiguration.fromJwtCredsValue(value);
+        } catch (InvalidClientDetailsException _) {
+            // not read for client authentication either
+            return false;
+        }
+        if (stored == null || stored.getClientJwtCredentials() == null) {
+            return false;
+        }
+        int before = stored.getClientJwtCredentials().size();
+        ClientJwtConfiguration remaining = ClientJwtConfiguration.delete(stored, new ClientJwtConfiguration(List.of(credential)));
+        if (remaining == null || remaining.getClientJwtCredentials() == null) {
+            map.remove(ClientJwtConfiguration.JWT_CREDS);
+            return true;
+        }
+        if (remaining.getClientJwtCredentials().size() == before) {
+            return false;
+        }
+        List<ClientJwtCredential> credentials = remaining.getClientJwtCredentials();
+        map.put(ClientJwtConfiguration.JWT_CREDS, value instanceof String ? JsonUtils.writeValueAsString(credentials) : JsonUtils.convertValue(credentials, List.class));
+        return true;
     }
 
     /**

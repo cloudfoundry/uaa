@@ -74,7 +74,6 @@ import org.cloudfoundry.identity.uaa.scim.ScimGroupProvisioning;
 import org.cloudfoundry.identity.uaa.security.CsrfAwareEntryPointAndDeniedHandler;
 import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.security.beans.SecurityContextAccessor;
-import org.cloudfoundry.identity.uaa.security.web.TokenEndpointPostProcessor;
 import org.cloudfoundry.identity.uaa.security.web.UaaRequestMatcher;
 import org.cloudfoundry.identity.uaa.user.JdbcUaaUserDatabase;
 import org.cloudfoundry.identity.uaa.user.UaaUserApprovalHandler;
@@ -193,11 +192,6 @@ public class OauthEndpointBeanConfiguration {
         UaaOauth2RequestValidator bean = new UaaOauth2RequestValidator();
         bean.setClientDetailsService(jdbcClientDetailsService);
         return bean;
-    }
-
-    @Bean
-    TokenEndpointPostProcessor tokenEndpointPostProcessor() {
-        return new TokenEndpointPostProcessor();
     }
 
     @Bean

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.http.HttpMethod;
 import org.springframework.test.web.servlet.MvcResult;
@@ -497,6 +498,133 @@ class TokenRevocationEndpointMockMvcZonePathTest extends AbstractTokenMockMvcTes
         mockMvc.perform(
                 get("/userinfo").header("Authorization", "Bearer " + userInfoToken2)
         ).andExpect(status().isOk());
+    }
+
+    // DELETE /oauth/token/revoke/{tokenId} without the tokens.revoke scope: the user a token was issued to may revoke it,
+    // and so may a client that authenticated without a user, for the tokens issued to that client. Another user of the
+    // same client may not. The opaque tokens in these tests are their own id.
+    @Test
+    void aUserCannotRevokeAnotherUsersTokenById() throws Exception {
+        UaaClientDetails client = getAClientWithClientsRead();
+        ScimUser user1 = setUpUserWithPassword();
+        ScimUser user2 = setUpUserWithPassword();
+        String userInfoToken1 = getOpaqueUserToken(client, user1);
+        String userInfoToken2 = getOpaqueUserToken(client, user2);
+
+        // attempt to revoke user1's token while authenticated as user2
+        mockMvc.perform(
+                        delete("/oauth/token/revoke/" + userInfoToken1)
+                                .header("Authorization", "Bearer " + userInfoToken2)
+                )
+                .andExpect(status().isForbidden());
+
+        // nothing was revoked, both tokens work
+        assertThat(tokenRevocationEventListener.getEventCount()).isZero();
+        mockMvc.perform(
+                get("/userinfo").header("Authorization", "Bearer " + userInfoToken1)
+        ).andExpect(status().isOk());
+        mockMvc.perform(
+                get("/userinfo").header("Authorization", "Bearer " + userInfoToken2)
+        ).andExpect(status().isOk());
+    }
+
+    @Test
+    void aUserCannotRevokeAClientTokenOfTheirClientById() throws Exception {
+        UaaClientDetails client = getAClientWithClientsRead();
+        ScimUser user = setUpUserWithPassword();
+        String userInfoToken = getOpaqueUserToken(client, user);
+        String clientToken = getClientCredentialsOAuthAccessToken(
+                mockMvc,
+                client.getClientId(),
+                client.getClientSecret(),
+                null,
+                null,
+                true
+        );
+
+        // attempt to revoke the token of the client, which has no user, while authenticated as a user of that client
+        mockMvc.perform(
+                        delete("/oauth/token/revoke/" + clientToken)
+                                .header("Authorization", "Bearer " + userInfoToken)
+                )
+                .andExpect(status().isForbidden());
+
+        // nothing was revoked
+        assertThat(tokenRevocationEventListener.getEventCount()).isZero();
+        assertThat(revocableTokenProvisioning.retrieve(clientToken, IdentityZoneHolder.get().getId())).isNotNull();
+    }
+
+    @Test
+    void aClientWithoutAUserCanRevokeAUserTokenIssuedToItById() throws Exception {
+        UaaClientDetails client = getAClientWithClientsRead();
+        ScimUser user = setUpUserWithPassword();
+        String userInfoToken = getOpaqueUserToken(client, user);
+        String clientToken = getClientCredentialsOAuthAccessToken(
+                mockMvc,
+                client.getClientId(),
+                client.getClientSecret(),
+                null,
+                null,
+                false
+        );
+
+        mockMvc.perform(
+                        delete("/oauth/token/revoke/" + userInfoToken)
+                                .header("Authorization", "Bearer " + clientToken)
+                )
+                .andExpect(status().isOk());
+
+        assertThat(tokenRevocationEventListener.getEventCount()).isOne();
+        assertThat(tokenRevocationEventListener.getEvents().getFirst().getUserId()).isEqualTo(user.getId());
+        assertThat(tokenRevocationEventListener.getEvents().getFirst().getClientId()).isEqualTo(client.getClientId());
+        mockMvc.perform(
+                        get("/userinfo").header("Authorization", "Bearer " + userInfoToken)
+                )
+                .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest(name = "token of another client: {0}")
+    @ValueSource(booleans = {false, true})
+    void aUserCanRevokeAnotherTokenOfTheirOwnById(boolean tokenOfAnotherClient) throws Exception {
+        UaaClientDetails client = getAClientWithClientsRead();
+        UaaClientDetails clientOfOtherToken = tokenOfAnotherClient ? getAClientWithClientsRead() : client;
+        ScimUser user = setUpUserWithPassword();
+        String userInfoToken = getOpaqueUserToken(client, user);
+        String otherToken = getOpaqueUserToken(clientOfOtherToken, user);
+
+        mockMvc.perform(
+                        delete("/oauth/token/revoke/" + otherToken)
+                                .header("Authorization", "Bearer " + userInfoToken)
+                )
+                .andExpect(status().isOk());
+
+        mockMvc.perform(
+                        get("/userinfo").header("Authorization", "Bearer " + otherToken)
+                )
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(
+                        get("/userinfo").header("Authorization", "Bearer " + userInfoToken)
+                )
+                .andExpect(status().isOk());
+    }
+
+    private ScimUser setUpUserWithPassword() {
+        ScimUser user = setUpUser(generator.generate().toLowerCase() + "@test.org");
+        user.setPassword("secret");
+        return user;
+    }
+
+    private String getOpaqueUserToken(UaaClientDetails client, ScimUser user) throws Exception {
+        return getUserOAuthAccessToken(
+                mockMvc,
+                client.getClientId(),
+                client.getClientSecret(),
+                user.getUserName(),
+                user.getPassword(),
+                "openid",
+                IdentityZoneHolder.get(),
+                true
+        );
     }
 
     private void revokeUserClientCombinationTokenWithAuth() throws Exception {

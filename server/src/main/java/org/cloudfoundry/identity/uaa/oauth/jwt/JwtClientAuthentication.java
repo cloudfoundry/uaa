@@ -122,7 +122,7 @@ public class JwtClientAuthentication {
         claims.setIss(issuer);
         claims.setJti(UUID.randomUUID().toString().replace("-", ""));
         Instant now = Instant.now();
-        claims.setIat((int) now.minusSeconds(60).getEpochSecond());
+        claims.setIat(now.minusSeconds(60).getEpochSecond());
         claims.setExp(now.plusSeconds(240).getEpochSecond());
         KeyInfo signingKeyInfo = loadKeyInfo(keyInfoService, jwtClientConfiguration, kid, allowDynamicValueLookupInCustomZone, relyingPartyId);
         return signingKeyInfo.verifierCertificate().isPresent() ?

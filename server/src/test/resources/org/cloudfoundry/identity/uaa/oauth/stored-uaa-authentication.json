@@ -1,0 +1,28 @@
+{
+  "principal": {
+    "id": "userid",
+    "name": "username",
+    "email": "username@test.org",
+    "origin": "uaa",
+    "externalId": null,
+    "zoneId": "zone-a"
+  },
+  "authorities": ["openid", "uaa.user"],
+  "externalGroups": ["external-group"],
+  "details": {
+    "addNew": false,
+    "clientId": "clientid",
+    "origin": "127.0.0.1",
+    "sessionId": "session-id"
+  },
+  "authenticated": true,
+  "authenticatedTime": 1485314434675,
+  "expiresAt": 4102444800000,
+  "previousLoginSuccessTime": 1485305759366,
+  "userAttributes": {"department": ["engineering", "platform"]},
+  "authenticationMethods": ["pwd", "mfa"],
+  "authContextClassRef": ["test:uri"],
+  "idpIdToken": "id-token",
+  "credentials": null,
+  "name": "username"
+}

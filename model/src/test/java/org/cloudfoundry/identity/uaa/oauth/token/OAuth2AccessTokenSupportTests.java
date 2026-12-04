@@ -2,6 +2,7 @@ package org.cloudfoundry.identity.uaa.oauth.token;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.exc.MismatchedInputException;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.cloudfoundry.identity.uaa.oauth.client.resource.ClientCredentialsResourceDetails;
 import org.cloudfoundry.identity.uaa.oauth.client.resource.OAuth2AccessDeniedException;
@@ -10,6 +11,8 @@ import org.cloudfoundry.identity.uaa.oauth.common.DefaultOAuth2AccessToken;
 import org.cloudfoundry.identity.uaa.oauth.common.OAuth2AccessToken;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -84,6 +87,16 @@ class OAuth2AccessTokenSupportTests {
         response.setBody(objectMapper.writeValueAsString(accessToken));
         OAuth2AccessToken retrieveToken = support.retrieveToken(request, resource, form, requestHeaders);
         assertThat(retrieveToken).isEqualTo(accessToken);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", " \nnull\t"})
+    void retrieveTokenRejectsRootNullResponse(String body) {
+        response.setBody(body);
+
+        assertThatThrownBy(() -> support.retrieveToken(request, resource, form, requestHeaders))
+                .isInstanceOf(OAuth2AccessDeniedException.class)
+                .hasRootCauseInstanceOf(MismatchedInputException.class);
     }
 
     @Test

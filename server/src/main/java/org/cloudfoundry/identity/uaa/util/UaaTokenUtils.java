@@ -253,7 +253,7 @@ public final class UaaTokenUtils {
         try {
             claims = JwtHelper.decode(jwtToken).getClaimSet().toType(getClaimsSetTransformer(toClazz));
         } catch (Exception ex) {
-            throw new InvalidTokenException("Invalid token (could not decode): " + jwtToken, ex);
+            throw new InvalidTokenException("Invalid token (could not decode)", ex);
         }
         return claims != null ? (T) claims : (T) new Object();
     }

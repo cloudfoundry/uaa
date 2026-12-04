@@ -103,7 +103,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#jwttokensigning-alg) `jwt.token.signing-alg` | — (null)| Legacy signing algorithm|
 | [↪](#jwttokensigning-cert) `jwt.token.signing-cert` | — (null)| Legacy signing certificate|
 | [↪](#jwttokenrevocable) `jwt.token.revocable` | `false`| Make JWT tokens revocable|
-| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow tokens via query string|
+| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow `GET` and a query string on `/oauth/token` and `/check_token`|
 | [↪](#jwttokenpolicyactivekeyid) `jwt.token.policy.activeKeyId` | — (null)| Active signing key ID|
 | [↪](#jwttokenpolicykeys) `jwt.token.policy.keys` | `{}`| Map of signing keys|
 | [↪](#jwttokenpolicyaccesstokenvalidityseconds) `jwt.token.policy.accessTokenValiditySeconds` | falls back to global| Access token validity (s)|
@@ -950,8 +950,21 @@ token store, allowing them to be revoked before expiration.
 **Source:** `@Value("${jwt.token.queryString.enabled:true}")` in [`SpringServletXmlBeansConfiguration`](../server/src/main/java/org/cloudfoundry/identity/uaa/SpringServletXmlBeansConfiguration.java)
 **Type:** `boolean`
 
-When `true`, allows access tokens to be passed via query string parameters.
-Disable for increased security (tokens in query strings may be logged).
+When `true`, the `/oauth/token` endpoint also answers `GET` and accepts a query string on `POST`, and the
+`/check_token` endpoint accepts `GET` with the token in the query string.
+When `false`, both endpoints accept `POST` only and refuse a query string: a `GET` is answered with `405`, and a `POST`
+with a query string with `406` (`query_string_not_allowed`). Parameters in the form body of a `POST` work with either
+value.
+
+The cf CLI sends `login_hint` in the query string of the `POST` to `/oauth/token` when a user logs in with an origin
+(`cf login --origin`). Keep the setting `true` while such logins are in use.
+
+URLs can be recorded by proxies and other systems that log requests. gorouter logs the query string of `GET` requests unless
+`router.redact_query_parameters` is `hash` or `all`, and that setting acts on `GET` requests only: the query string of
+any other method is always logged.
+
+The setting does not apply to the `access_token` request parameter, which the protected endpoints accept when no bearer
+token is found in the `Authorization` header. That parameter is deprecated, see the note in [UAA-APIs.rst](UAA-APIs.rst).
 
 [Back to table](#jwt-token-policy)
 
@@ -2647,7 +2660,7 @@ Maximum time (in seconds) a preflight response can be cached for default CORS re
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all.
+Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2659,7 +2672,7 @@ Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all.
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed CORS origins (non-XHR).
+Regex patterns for allowed CORS origins (non-XHR). Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2719,7 +2732,7 @@ Maximum preflight cache time for XHR CORS requests.
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow XHR CORS requests.
+Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2731,7 +2744,7 @@ Regex patterns for URIs that allow XHR CORS requests.
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed XHR CORS origins.
+Regex patterns for allowed XHR CORS origins. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 

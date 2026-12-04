@@ -17,6 +17,7 @@ import org.cloudfoundry.identity.uaa.client.TlsClientAuthConfiguration;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.mock.token.AbstractTokenMockMvcTests;
 import org.cloudfoundry.identity.uaa.mock.util.MockMvcUtils;
+import org.cloudfoundry.identity.uaa.oauth.UaaTokenStore;
 import org.cloudfoundry.identity.uaa.oauth.common.OAuth2RefreshToken;
 import org.cloudfoundry.identity.uaa.oauth.jwt.Jwt;
 import org.cloudfoundry.identity.uaa.oauth.jwt.JwtHelper;
@@ -45,11 +46,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.opensaml.saml.saml2.core.NameID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.support.SqlLobValue;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.restdocs.ManualRestDocumentation;
@@ -72,6 +76,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.io.StringWriter;
 import java.math.BigInteger;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -81,6 +86,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.sql.Types;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
@@ -306,6 +312,49 @@ class TokenEndpointDocs extends AbstractTokenMockMvcTests {
 
         UriComponents location = UriComponentsBuilder.fromUri(URI.create(authCodeResponse.getHeader("Location"))).build();
         return new AuthCodeResult(location.getQueryParams().getFirst("code"), redirect);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"syntax", "missing-approved"})
+    void malformedStoredAuthorizationCode(String problem) throws Exception {
+        AuthCodeResult auth = obtainAuthCodeForLoginClient();
+        byte[] data;
+        if ("syntax".equals(problem)) {
+            data = "{".getBytes(StandardCharsets.UTF_8);
+        } else {
+            byte[] original = jdbcTemplate.queryForObject(
+                    "SELECT authentication FROM oauth_code WHERE code = ? AND identity_zone_id = ?",
+                    byte[].class, auth.code(), IdentityZoneHolder.get().getId());
+            Map<String, Object> stored = JsonUtils.readValueAsMap(new String(original, StandardCharsets.UTF_8));
+            stored.remove(UaaTokenStore.OAUTH2_REQUEST_APPROVED);
+            data = JsonUtils.writeValueAsBytes(stored);
+        }
+        assertThat(jdbcTemplate.update("UPDATE oauth_code SET authentication = ? WHERE code = ? AND identity_zone_id = ?",
+                new Object[]{new SqlLobValue(data), auth.code(), IdentityZoneHolder.get().getId()},
+                new int[]{Types.BLOB, Types.VARCHAR, Types.VARCHAR})).isOne();
+        String snippet = "syntax".equals(problem) ? "malformedStoredAuthorizationCode" : "incompleteStoredAuthorizationCode";
+
+        mockMvc.perform(post("/oauth/token")
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_FORM_URLENCODED)
+                        .param(CLIENT_ID, "login")
+                        .param("client_secret", "loginsecret")
+                        .param(GRANT_TYPE, GRANT_TYPE_AUTHORIZATION_CODE)
+                        .param("code", auth.code())
+                        .param(PkceValidationService.CODE_VERIFIER, UaaTestAccounts.CODE_VERIFIER)
+                        .param(REDIRECT_URI, auth.redirect()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid_grant"))
+                .andExpect(jsonPath("$.error_description").value("Invalid authorization code"))
+                .andDo(document("TokenEndpointDocs/" + snippet, preprocessResponse(prettyPrint()),
+                        formParameters(clientIdParameter, clientSecretParameter,
+                                grantTypeParameter.description("The grant type: `authorization_code`."),
+                                parameterWithName("code").required().type(STRING).description(codeDescription),
+                                codeVerifier,
+                                parameterWithName(REDIRECT_URI).required().type(STRING).description("The redirect URI used to obtain the code.")),
+                        responseFields(
+                                fieldWithPath("error").type(STRING).description("The OAuth error code: `invalid_grant`."),
+                                fieldWithPath("error_description").type(STRING).description("A generic description without stored authentication data."))));
     }
 
     @Test
@@ -1751,9 +1800,10 @@ class TokenEndpointDocs extends AbstractTokenMockMvcTests {
         Snippet requestHeaders = requestHeaders(
                 headerWithName("Authorization").description(
                         "Bearer token with one of: " +
-                                "`uaa.admin` scope OR " +
                                 "`tokens.revoke` scope OR " +
-                                "the token ID to be revoked"
+                                "a token of the user the token to be revoked was issued to OR " +
+                                "a token of a client that authenticated without a user, " +
+                                "for a token issued to that client"
                 ),
                 IDENTITY_ZONE_ID_HEADER,
                 IDENTITY_ZONE_SUBDOMAIN_HEADER
