@@ -1854,9 +1854,16 @@ _Error Codes_
 |------------|---------------------------------------------------------------------------------------------------------------------------|
 | 400        | Bad Request - Invalid JSON format or missing fields; trying to update user with alias while `aliasEntitiesEnabled` is off |
 | 401        | Unauthorized - Invalid token                                                                                              |
-| 403        | Forbidden - Insufficient scope (`scim.write` is required to update a user)                                                |
+| 403        | Forbidden - Insufficient scope, or `invalid_self_edit` when a user changes or removes their own `aliasId`/`aliasZid`     |
 | 404        | Not Found - User id not found                                                                                             |
 | 422        | Unprocessable Entity - error occurred during creation or update of alias                                                  |
+
+An invalid alias value on an administrative update returns `400`; an attempted alias change or removal in a self-edit
+returns `403` with `error` set to `invalid_self_edit` (only givenName and familyName may be changed in a self-edit):
+
+<%= render('ScimUserEndpointDocs/update_user_invalid_self_edit/http-response.md') %>
+
+<%= render('ScimUserEndpointDocs/update_user_invalid_self_edit/response-fields.md') %>
 
 >Example using uaac to view users:
 
@@ -1896,8 +1903,15 @@ _Error Codes_
 |------------|---------------------------------------------------------------------------------------------------------------------------|
 | 400        | Bad Request - Invalid JSON format or missing fields; trying to update user with alias while `aliasEntitiesEnabled` is off |
 | 401        | Unauthorized - Invalid token                                                                                              |
-| 403        | Forbidden - Insufficient scope (`scim.write` is required to update a user)                                                |
+| 403        | Forbidden - Insufficient scope, or `invalid_self_edit` when a user changes or removes their own `aliasId`/`aliasZid`     |
 | 404        | Not Found - User id not found                                                                                             |
+
+An invalid alias value on an administrative patch returns `400`; an attempted alias change or removal in a self-edit
+returns `403` with `error` set to `invalid_self_edit` (only givenName and familyName may be changed in a self-edit):
+
+<%= render('ScimUserEndpointDocs/patch_user_invalid_self_edit/http-response.md') %>
+
+<%= render('ScimUserEndpointDocs/patch_user_invalid_self_edit/response-fields.md') %>
 
 >Example using uaac to patch users:
 

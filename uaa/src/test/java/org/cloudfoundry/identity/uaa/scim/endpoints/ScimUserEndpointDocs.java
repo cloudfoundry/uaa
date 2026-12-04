@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import java.util.Collections;
 import java.util.Date;
+import java.util.UUID;
 
 import static org.cloudfoundry.identity.uaa.test.SnippetUtils.fieldWithPath;
 import static org.cloudfoundry.identity.uaa.test.SnippetUtils.parameterWithName;
@@ -589,6 +590,31 @@ class ScimUserEndpointDocs extends EndpointDocs {
     }
 
     @Test
+    void update_user_invalid_self_edit() throws Exception {
+        String userToken = MockMvcUtils.getUserOAuthAccessToken(mockMvc, "app", "appclientsecret", user.getUserName(), "secret", null, null, true);
+        user.setAliasId(UUID.randomUUID().toString());
+
+        mockMvc.perform(
+                        RestDocumentationRequestBuilders.put("/Users/{userId}", user.getId())
+                                .accept(APPLICATION_JSON)
+                                .header("Authorization", "Bearer " + userToken)
+                                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                                .header("If-Match", user.getVersion())
+                                .content(JsonUtils.writeValueAsString(user))
+                )
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("invalid_self_edit"))
+                .andDo(document("{ClassName}/{methodName}",
+                        preprocessRequest(prettyPrint()),
+                        preprocessResponse(prettyPrint()),
+                        responseFields(
+                                fieldWithPath("error").description("`invalid_self_edit`: the user cannot change or remove their own alias properties."),
+                                fieldWithPath("error_description").description("Only the user's givenName and familyName can be changed in a self-edit.")
+                        )
+                ));
+    }
+
+    @Test
     void patch_user() throws Exception {
         ApprovalStore store = webApplicationContext.getBean(ApprovalStore.class);
         Approval approval = new Approval()
@@ -623,6 +649,30 @@ class ScimUserEndpointDocs extends EndpointDocs {
                                 responseFields(updateResponse)
                         )
                 );
+    }
+
+    @Test
+    void patch_user_invalid_self_edit() throws Exception {
+        String userToken = MockMvcUtils.getUserOAuthAccessToken(mockMvc, "app", "appclientsecret", user.getUserName(), "secret", null, null, true);
+
+        mockMvc.perform(
+                        RestDocumentationRequestBuilders.patch("/Users/{userId}", user.getId())
+                                .accept(APPLICATION_JSON)
+                                .header("Authorization", "Bearer " + userToken)
+                                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                                .header("If-Match", user.getVersion())
+                                .content("{\"aliasZid\":\"uaa\"}")
+                )
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("invalid_self_edit"))
+                .andDo(document("{ClassName}/{methodName}",
+                        preprocessRequest(prettyPrint()),
+                        preprocessResponse(prettyPrint()),
+                        responseFields(
+                                fieldWithPath("error").description("`invalid_self_edit`: the user cannot change or remove their own alias properties."),
+                                fieldWithPath("error_description").description("Only the user's givenName and familyName can be changed in a self-edit.")
+                        )
+                ));
     }
 
     @Test
