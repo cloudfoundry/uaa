@@ -2631,6 +2631,51 @@ _Response Fields_
 
 <%= render('ClientAdminEndpointDocs/updateClient/response-fields.md') %>
 
+## Update Restricted Client
+
+`PUT /oauth/clients/restricted/{client_id}` updates a client that cannot have UAA administrative scopes or authorities.
+It requires `clients.write`, `clients.admin`, or UAA/zone-admin authority, including when `client_id` is `secret` or
+`clientjwt`. These are client-detail updates, not secret-change or JWT-trust operations; `clients.secret` and
+`clients.trust` alone do not authorize them. These requirements apply to both subdomain-based and `/z/{subdomain}`
+zone-path requests. Restricted-client creation at `POST /oauth/clients/restricted` uses the same write requirement.
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/curl-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/http-response.md') %>
+
+_Path Parameters_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/path-parameters.md') %>
+
+_Request Headers_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/request-headers.md') %>
+
+_Request Fields_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/request-fields.md') %>
+
+_Response Fields_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/response-fields.md') %>
+
+The same update succeeds for a client named `clientjwt` with `clients.write`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt/http-response.md') %>
+
+### Insufficient Scope
+
+A token containing only `clients.secret` receives HTTP 403 when updating the restricted client named `secret`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret-forbidden/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret-forbidden/http-response.md') %>
+
+A token containing only `clients.trust` also receives HTTP 403 when updating the restricted client named `clientjwt`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt-forbidden/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt-forbidden/http-response.md') %>
+
 ## Delete
 
 <%= render('ClientAdminEndpointDocs/deleteClient/curl-request.md') %>
