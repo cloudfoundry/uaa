@@ -1081,7 +1081,8 @@ boolean values are still supported and parsed as follows:
 When the limit is reached, the **oldest** refresh token is revoked to make room for the new
 one. Enforcement only takes effect when refresh tokens are revocable/stored (opaque
 refresh tokens are always stored; JWT refresh tokens require `jwt.token.revocable` to
-be `true` so UAA can track and delete them).
+be `true` so UAA can track and delete them). Tokens issued at the same millisecond are
+ordered by token ID to choose which one to revoke.
 
 The limit also holds when several requests issue refresh tokens for the same user and
 client at the same time: after storing its refresh token, each request revokes the oldest

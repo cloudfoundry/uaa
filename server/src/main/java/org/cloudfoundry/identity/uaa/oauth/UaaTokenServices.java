@@ -1125,7 +1125,7 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         List<RevocableToken> candidatesToRevoke = allRefreshTokens.stream()
                 .filter(t -> !t.getTokenId().equals(newTokenId))
                 .filter(t -> tokenIdToBeDeleted == null || !t.getTokenId().equals(tokenIdToBeDeleted))
-                .sorted(Comparator.comparingLong(RevocableToken::getIssuedAt))
+                .sorted(Comparator.comparingLong(RevocableToken::getIssuedAt).thenComparing(RevocableToken::getTokenId))
                 .toList();
 
         for (int i = 0; i < numberToRevoke && i < candidatesToRevoke.size(); i++) {
