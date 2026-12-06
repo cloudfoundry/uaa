@@ -66,7 +66,8 @@ public enum AuditEventType {
     ClientJwtChangeSuccess(41),
     ClientJwtChangeFailure(42),
     GroupMembershipAddedEvent(43),
-    GroupMembershipRemovedEvent(44);
+    GroupMembershipRemovedEvent(44),
+    CryptoInventoryRead(45);
 
     private final int code;
 

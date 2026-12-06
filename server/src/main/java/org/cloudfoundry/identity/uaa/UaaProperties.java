@@ -38,6 +38,15 @@ public class UaaProperties {
         }
     }
 
+    /**
+     * The Cryptography Bill of Materials endpoint, {@code GET /cbom}.
+     *
+     * @param enabled serve the CBOM to platform operators; off by default
+     */
+    @ConfigurationProperties(prefix = "uaa.cbom")
+    public record Cbom(@DefaultValue("false") boolean enabled) {
+    }
+
 
     /**
      * @param wantAssertionSigned Deprecated since 78.13.0; see {@link org.cloudfoundry.identity.uaa.zone.SamlConfig}.
