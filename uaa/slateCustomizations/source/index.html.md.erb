@@ -3101,6 +3101,48 @@ _Response Fields_
 
 <%= render('RateLimitingStatusEndpointDocs/getRateLimitingStatus/response-fields.md') %>
 
+## Cryptography Bill of Materials
+
+`GET /cbom` returns a CycloneDX 1.6 JSON inventory for the UAA. Enable the endpoint with
+`uaa.cbom.enabled: true`. It is disabled by default.
+
+Send a bearer token issued by the default identity zone with the `uaa.admin` scope in the
+`Authorization` header. Call the default-zone endpoint even when inspecting other zones.
+Each successful read produces a `CryptoInventoryRead` audit event.
+
+<%= render('CbomEndpointDocs/getCbom/curl-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-response.md') %>
+
+### Request Headers
+
+<%= render('CbomEndpointDocs/getCbom/request-headers.md') %>
+
+### Response Headers
+
+<%= render('CbomEndpointDocs/getCbom/response-headers.md') %>
+
+### Response Fields
+
+<%= render('CbomEndpointDocs/getCbom/response-fields.md') %>
+
+Cryptographic components carry `cryptoProperties` describing an algorithm, certificate, or key metadata.
+Key properties such as `uaa:usage` and `uaa:zone-id` identify where UAA uses a key.
+Follow `uaa:usage-algorithm-ref` to the algorithm component's `bom-ref` when the usage algorithm is known.
+Certificate fields `signatureAlgorithmRef` and `subjectPublicKeyRef` identify the recorded certificate
+signature algorithm and subject public key. The CBOM reports metadata and excludes raw key values.
+
+### Error Responses
+
+| Status | Condition |
+| --- | --- |
+| `401 Unauthorized` | A valid bearer token for the request's zone is missing. |
+| `403 Forbidden` | The token lacks the required default-zone authority. |
+| `404 Not Found` | An authorized request reaches the endpoint while disabled or after a switch to another zone. |
+
+<%= render('CbomEndpointDocs/unauthorized/http-response.md') %>
+<%= render('CbomEndpointDocs/forbidden/http-response.md') %>
+
 ## Passcode
 
 A user that has been authenticated, can request a one time authentication code, pass code, to be used during a
