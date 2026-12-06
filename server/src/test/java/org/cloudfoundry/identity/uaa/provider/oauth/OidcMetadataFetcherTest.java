@@ -65,7 +65,11 @@ class OidcMetadataFetcherTest {
         when(restTemplate.getRequestFactory()).thenReturn(remote);
         when(restTemplate.getUriTemplateHandler()).thenReturn(new DefaultUriBuilderFactory());
 
-        metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate);
+        IdpOutboundTrustCache trustCache = mock(IdpOutboundTrustCache.class);
+        when(trustCache.resolveSafeRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(restTemplate);
+        metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate, restTemplate,
+                trustCache, RestTemplateConfig.createDefaults());
         definition = new OIDCIdentityProviderDefinition();
     }
 
@@ -595,7 +599,7 @@ class OidcMetadataFetcherTest {
         @BeforeEach
         void setup() throws MalformedURLException {
             trustCache = mock(IdpOutboundTrustCache.class);
-            when(trustCache.resolveRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any(), any()))
+            when(trustCache.resolveSafeRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any()))
                     .thenReturn(restTemplate);
             metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate, restTemplate, trustCache, RestTemplateConfig.createDefaults());
             definition.setDiscoveryUrl(URI.create("http://discovery.url").toURL());
@@ -630,11 +634,11 @@ class OidcMetadataFetcherTest {
 
             metadataDiscoverer.fetchMetadataAndUpdateDefinition(definition);
 
-            verify(trustCache).resolveRestTemplate(
+            verify(trustCache).resolveSafeRestTemplate(
                     eq(definition.getDiscoveryUrl().toString()),
                     eq(definition.getCaCertificates()),
                     eq(false),
-                    anyInt(), anyInt(), any(), eq(restTemplate), eq(restTemplate));
+                    anyInt(), anyInt(), any(), eq(restTemplate));
         }
 
         @Test
@@ -685,7 +689,7 @@ class OidcMetadataFetcherTest {
             remote.respond(HttpStatus.OK, JWKS);
 
             metadataDiscoverer.fetchWebKeySet(definition);
-            when(trustCache.resolveRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any(), any()))
+            when(trustCache.resolveSafeRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any()))
                     .thenReturn(otherTrust);
             metadataDiscoverer.fetchWebKeySet(definition);
 

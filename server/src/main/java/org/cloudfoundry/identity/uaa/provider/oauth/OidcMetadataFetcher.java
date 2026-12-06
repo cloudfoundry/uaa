@@ -52,8 +52,6 @@ public class OidcMetadataFetcher implements DisposableBean {
     private static final int JWKS_REFRESH_QUEUE_CAPACITY = 1_000;
 
     private final UrlContentCache contentCache;
-    private final RestTemplate trustingRestTemplate;
-    private final RestTemplate nonTrustingRestTemplate;
     private final RestTemplate safeRestTemplate;
     private final IdpOutboundTrustCache trustCache;
     private final RestTemplateConfig restTemplateConfig;
@@ -78,7 +76,7 @@ public class OidcMetadataFetcher implements DisposableBean {
             RestTemplate trustingRestTemplate,
             RestTemplate nonTrustingRestTemplate
     ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, nonTrustingRestTemplate);
+        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, RestTemplateConfig.createDefaults().safeRestTemplate());
     }
 
     public OidcMetadataFetcher(UrlContentCache contentCache,
@@ -110,8 +108,6 @@ public class OidcMetadataFetcher implements DisposableBean {
             Ticker ticker
     ) {
         this.contentCache = contentCache;
-        this.trustingRestTemplate = trustingRestTemplate;
-        this.nonTrustingRestTemplate = nonTrustingRestTemplate;
         this.safeRestTemplate = safeRestTemplate;
         this.trustCache = trustCache;
         this.restTemplateConfig = restTemplateConfig;
@@ -235,8 +231,7 @@ public class OidcMetadataFetcher implements DisposableBean {
     }
 
     private CachedKeySet fetchAndParseClientJwks(String jwksUri) throws OidcMetadataFetchingException {
-        RestTemplate template = isLocalhost(jwksUri) ? nonTrustingRestTemplate : safeRestTemplate;
-        byte[] rawContents = getResponseWithLimit(jwksUri, template, jwksRequestCallback(null), MAX_JWKS_RESPONSE_SIZE, true);
+        byte[] rawContents = getResponseWithLimit(jwksUri, safeRestTemplate, jwksRequestCallback(null), MAX_JWKS_RESPONSE_SIZE, true);
         if (rawContents != null && rawContents.length > 0) {
             String json = new String(rawContents, StandardCharsets.UTF_8);
             requireAtMostKeys(json, ClientJwtConfiguration.MAX_KEY_SIZE);
@@ -290,15 +285,6 @@ public class OidcMetadataFetcher implements DisposableBean {
         };
     }
 
-    private static boolean isLocalhost(String uri) {
-        try {
-            String host = java.net.URI.create(uri).getHost();
-            return "localhost".equals(host);
-        } catch (IllegalArgumentException _) {
-            return false;
-        }
-    }
-
     private String getClientAuthHeader(AbstractExternalOAuthIdentityProviderDefinition<?> config) {
         if (config.getRelyingPartySecret() == null) {
             return null;
@@ -325,8 +311,8 @@ public class OidcMetadataFetcher implements DisposableBean {
     }
 
     private RestTemplate resolveRestTemplate(AbstractExternalOAuthIdentityProviderDefinition<?> config) {
-        return trustCache.resolveRestTemplate(identityKeyFor(config), config.getCaCertificates(), config.isSkipSslValidation(),
-                restTemplateConfig.timeout, restTemplateConfig.timeout, restTemplateConfig, trustingRestTemplate, nonTrustingRestTemplate);
+        return trustCache.resolveSafeRestTemplate(identityKeyFor(config), config.getCaCertificates(), config.isSkipSslValidation(),
+                restTemplateConfig.timeout, restTemplateConfig.timeout, restTemplateConfig, safeRestTemplate);
     }
 
     private static boolean hasCustomTrust(AbstractExternalOAuthIdentityProviderDefinition<?> config) {

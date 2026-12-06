@@ -89,6 +89,7 @@ class ExternalOAuthAuthenticationManagerGithubTest {
         OidcMetadataFetcher oidcMetadataFetcher = new OidcMetadataFetcher(
                 new StaleUrlCache(Duration.ofMinutes(2), new TimeServiceImpl(), 10, Ticker.disabledTicker()),
                 trustingRestTemplate,
+                nonTrustingRestTemplate,
                 nonTrustingRestTemplate
         );
         authManager = new ExternalOAuthAuthenticationManager(identityProviderProvisioning, new IdentityZoneManagerImpl(), trustingRestTemplate,

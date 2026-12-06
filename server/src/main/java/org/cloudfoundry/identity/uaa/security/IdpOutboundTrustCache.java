@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.cloudfoundry.identity.uaa.impl.config.RestTemplateConfig;
 import org.cloudfoundry.identity.uaa.util.PemCertificateParser;
 import org.cloudfoundry.identity.uaa.util.UaaHttpRequestUtils;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 
 import javax.net.ssl.SSLContext;
@@ -38,7 +39,7 @@ public class IdpOutboundTrustCache {
     private static final int DEFAULT_MAX_ENTRIES = 1_000;
 
     private final Cache<String, CachedSslContext> sslContexts;
-    private final Cache<String, CachedRestTemplate> restTemplates;
+    private final Cache<RestTemplateKey, CachedRestTemplate> restTemplates;
 
     public IdpOutboundTrustCache() {
         this(DEFAULT_MAX_ENTRIES);
@@ -66,7 +67,21 @@ public class IdpOutboundTrustCache {
         }
         TrustInputs inputs = new TrustInputs(List.copyOf(caCertificates), false);
         SSLContext sslContext = getOrBuildSslContext(identityKey, inputs);
-        return getOrBuildRestTemplate(identityKey, inputs, sslContext, connectTimeout, readTimeout, restTemplateConfig);
+        return getOrBuildRestTemplate(identityKey, inputs, sslContext, connectTimeout, readTimeout, restTemplateConfig, false);
+    }
+
+    /**
+     * Resolves a metadata/JWKS transport that blocks private networks and redirects independently of TLS trust.
+     * Guarded and unrestricted transports never share cache entries, even for the same identity and certificates.
+     */
+    public RestTemplate resolveSafeRestTemplate(String identityKey, List<String> caCertificates, boolean skipSslValidation,
+            int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig, RestTemplate safeFallback) {
+        if (!skipSslValidation && (caCertificates == null || caCertificates.isEmpty())) {
+            return safeFallback;
+        }
+        TrustInputs inputs = new TrustInputs(skipSslValidation ? List.of() : List.copyOf(caCertificates), skipSslValidation);
+        SSLContext sslContext = skipSslValidation ? null : getOrBuildSslContext(identityKey, inputs);
+        return getOrBuildRestTemplate(identityKey, inputs, sslContext, connectTimeout, readTimeout, restTemplateConfig, true);
     }
 
     /**
@@ -94,13 +109,24 @@ public class IdpOutboundTrustCache {
     }
 
     private RestTemplate getOrBuildRestTemplate(String identityKey, TrustInputs inputs, SSLContext sslContext,
-            int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig) {
-        return restTemplates.asMap().compute(identityKey, (key, existing) ->
+            int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig, boolean blockPrivateNetworks) {
+        return restTemplates.asMap().compute(new RestTemplateKey(identityKey, blockPrivateNetworks), (key, existing) ->
                         (existing != null && existing.inputs().equals(inputs))
                                 ? existing
-                                : new CachedRestTemplate(inputs, new RestTemplate(UaaHttpRequestUtils.createRequestFactory(
-                                        sslContext, connectTimeout, readTimeout, restTemplateConfig))))
+                                : new CachedRestTemplate(inputs, new RestTemplate(createRequestFactory(inputs, sslContext,
+                                        connectTimeout, readTimeout, restTemplateConfig, blockPrivateNetworks))))
                 .restTemplate();
+    }
+
+    private static ClientHttpRequestFactory createRequestFactory(TrustInputs inputs, SSLContext sslContext,
+            int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig, boolean blockPrivateNetworks) {
+        if (!blockPrivateNetworks) {
+            return UaaHttpRequestUtils.createRequestFactory(sslContext, connectTimeout, readTimeout, restTemplateConfig);
+        }
+        if (inputs.skipSslValidation()) {
+            return UaaHttpRequestUtils.createSafeRequestFactory(true, connectTimeout, readTimeout, restTemplateConfig);
+        }
+        return UaaHttpRequestUtils.createSafeRequestFactory(sslContext, connectTimeout, readTimeout, restTemplateConfig);
     }
 
     /**
@@ -167,5 +193,8 @@ public class IdpOutboundTrustCache {
     }
 
     private record CachedRestTemplate(TrustInputs inputs, RestTemplate restTemplate) {
+    }
+
+    private record RestTemplateKey(String identityKey, boolean blockPrivateNetworks) {
     }
 }

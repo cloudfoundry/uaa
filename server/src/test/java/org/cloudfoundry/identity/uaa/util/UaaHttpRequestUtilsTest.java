@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpsServer;
 import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.routing.HttpRoutePlanner;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpRequest;
@@ -18,8 +19,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
@@ -50,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.fail;
+import static org.mockito.Mockito.mockStatic;
 import static org.cloudfoundry.identity.uaa.util.UaaHttpRequestUtils.createRequestFactory;
 import static org.springframework.http.HttpStatus.OK;
 
@@ -144,6 +149,18 @@ class UaaHttpRequestUtilsTest {
         System.setProperty(HTTPS_HOST_PROPERTY, ip);
         System.setProperty(HTTPS_PORT_PROPERTY, String.valueOf(httpServer.getAddress().getPort()));
         testHttpProxy("https://google.com:443/", httpServer.getAddress().getPort(), ip, false);
+    }
+
+    @Test
+    void safeRequestFactory_doesNotDelegateTargetResolutionToSystemProxy() throws Exception {
+        System.setProperty(HTTP_HOST_PROPERTY, "localhost");
+        System.setProperty(HTTP_PORT_PROPERTY, String.valueOf(httpServer.getAddress().getPort()));
+        HttpComponentsClientHttpRequestFactory factory = (HttpComponentsClientHttpRequestFactory)
+                UaaHttpRequestUtils.createSafeRequestFactory(RestTemplateConfig.createDefaults());
+        HttpRoutePlanner planner = (HttpRoutePlanner) ReflectionTestUtils.getField(factory.getHttpClient(), "routePlanner");
+
+        assertThat(planner.determineRoute(new HttpHost("http", "example.com", 80), HttpClientContext.create()).getProxyHost())
+                .isNull();
     }
 
     public void testHttpProxy(String url, int expectedPort, String expectedHost, boolean wantHandlerInvoked) {
@@ -358,6 +375,48 @@ class UaaHttpRequestUtilsTest {
             RestTemplate restTemplate = new RestTemplate(
                     createRequestFactory(sslContext, 10_000, 10_000, RestTemplateConfig.createDefaults()));
             assertThat(restTemplate.getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"skip", "custom"})
+        void safeTransport_preservesConfiguredTlsTrust(String trust) {
+            // Permit only the local fixture for this TLS test; the SSRF tests exercise the real address guard.
+            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
+                assertThat(safeTemplate(trust).getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
+            }
+        }
+
+        @Test
+        void safeTransport_withDefaultTrust_rejectsUntrustedChain() {
+            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
+                assertThatThrownBy(() -> safeTemplate("default").getForEntity(chainedUrl, String.class))
+                        .hasCauseInstanceOf(SSLHandshakeException.class);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"default", "skip", "custom"})
+        void safeTransport_neverFollowsRedirects(String trust) {
+            httpServer.createContext("/redirect", exchange -> {
+                exchange.getResponseHeaders().add("Location", "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/");
+                exchange.sendResponseHeaders(302, -1);
+                exchange.close();
+            });
+            // Isolate redirect handling from address blocking so a followed redirect cannot fail the test by accident.
+            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
+                var response = safeTemplate(trust).getForEntity(
+                        "http://localhost:" + httpServer.getAddress().getPort() + "/redirect", String.class);
+
+                assertThat(response.getStatusCode().value()).isEqualTo(302);
+                assertThat(httpResponseHandler.wasInvoked()).isFalse();
+            }
+        }
+
+        private RestTemplate safeTemplate(String trust) {
+            RestTemplateConfig config = RestTemplateConfig.createDefaults();
+            return new IdpOutboundTrustCache().resolveSafeRestTemplate("test-idp",
+                    "custom".equals(trust) ? List.of(pem(chained.rootCertificate())) : List.of(),
+                    "skip".equals(trust), 10_000, 10_000, config, config.safeRestTemplate());
         }
 
         private String pem(X509Certificate certificate) {
