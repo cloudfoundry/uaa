@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -15,7 +16,7 @@ import static java.util.Optional.ofNullable;
 @Configuration
 public class LdapIntegrationConfig {
     private static final String LDAP_CONNECT_TIMEOUT = "com.sun.jndi.ldap.connect.timeout";
-    private static final int DEFAULT_LDAP_CONNECT_TIMEOUT_MS = 1_800_000;
+    private static final Duration DEFAULT_LDAP_CONNECT_TIMEOUT = Duration.ofMinutes(30);
 
     @Bean
     public ProcessLdapProperties ldapPropertyProcessor(Environment environment) {
@@ -39,7 +40,7 @@ public class LdapIntegrationConfig {
         // Per-zone LDAP environments only contain properties from the provider definition.
         String configuredTimeout = System.getProperty(LDAP_CONNECT_TIMEOUT);
         if (configuredTimeout == null) {
-            return Integer.toString(DEFAULT_LDAP_CONNECT_TIMEOUT_MS);
+            return Long.toString(DEFAULT_LDAP_CONNECT_TIMEOUT.toMillis());
         }
 
         String errorMessage = LDAP_CONNECT_TIMEOUT + " must be a positive integer in milliseconds";
