@@ -7,9 +7,11 @@ import org.cloudfoundry.identity.uaa.security.LdapSocketFactory;
 import org.cloudfoundry.identity.uaa.security.SkipSslLdapSocketFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.ldap.CommunicationException;
@@ -22,6 +24,8 @@ import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -68,13 +72,18 @@ class LdapIntegrationConfigTest {
                 .hasMessageContaining(CONNECT_TIMEOUT);
     }
 
-    @Test
-    void ldapsFactoriesUseTheHostnameAwareOverload() {
-        for (var factory : new SocketFactory[] {
-                LdapSocketFactory.getDefault(), SkipSslLdapSocketFactory.getDefault(),
-                CaCertAwareLdapSocketFactory.getDefault()}) {
-            assertThatThrownBy(() -> factory.createSocket()).isInstanceOf(IOException.class);
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("ldapsSocketFactories")
+    void ldapsFactoriesUseTheHostnameAwareOverload(Supplier<SocketFactory> factorySupplier) {
+        var factory = factorySupplier.get();
+        assertThatThrownBy(() -> factory.createSocket()).isInstanceOf(IOException.class);
+    }
+
+    static Stream<Named<Supplier<SocketFactory>>> ldapsSocketFactories() {
+        return Stream.of(
+                Named.of(LdapSocketFactory.class.getSimpleName(), LdapSocketFactory::getDefault),
+                Named.of(SkipSslLdapSocketFactory.class.getSimpleName(), SkipSslLdapSocketFactory::getDefault),
+                Named.of(CaCertAwareLdapSocketFactory.class.getSimpleName(), CaCertAwareLdapSocketFactory::getDefault));
     }
 
     @Test
