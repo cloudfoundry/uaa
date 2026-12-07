@@ -15,7 +15,7 @@ import static java.util.Optional.ofNullable;
 
 @Configuration
 public class LdapIntegrationConfig {
-    private static final String LDAP_CONNECT_TIMEOUT = "com.sun.jndi.ldap.connect.timeout";
+    private static final String LDAP_CONNECT_TIMEOUT_MILLIS_KEY = "com.sun.jndi.ldap.connect.timeout";
     private static final Duration DEFAULT_LDAP_CONNECT_TIMEOUT = Duration.ofMinutes(30);
 
     @Bean
@@ -31,19 +31,19 @@ public class LdapIntegrationConfig {
     public Map ldapProperties(Environment environment) {
         Map initialLdapProperties = new HashMap();
         initialLdapProperties.put("com.sun.jndi.ldap.connect.pool", false);
-        initialLdapProperties.put(LDAP_CONNECT_TIMEOUT, ldapConnectTimeout());
+        initialLdapProperties.put(LDAP_CONNECT_TIMEOUT_MILLIS_KEY, ldapConnectTimeout());
         initialLdapProperties.put("java.naming.referral", ofNullable(environment.getProperty("ldap.base.referral")).orElse("follow"));
         return ldapPropertyProcessor(environment).process(initialLdapProperties);
     }
 
     private static String ldapConnectTimeout() {
         // Per-zone LDAP environments only contain properties from the provider definition.
-        String configuredTimeout = System.getProperty(LDAP_CONNECT_TIMEOUT);
+        String configuredTimeout = System.getProperty(LDAP_CONNECT_TIMEOUT_MILLIS_KEY);
         if (configuredTimeout == null) {
             return Long.toString(DEFAULT_LDAP_CONNECT_TIMEOUT.toMillis());
         }
 
-        String errorMessage = LDAP_CONNECT_TIMEOUT + " must be a positive integer in milliseconds";
+        String errorMessage = LDAP_CONNECT_TIMEOUT_MILLIS_KEY + " must be a positive integer in milliseconds";
         int timeout;
         try {
             timeout = Integer.parseInt(configuredTimeout.trim());
