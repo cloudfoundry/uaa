@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(SYSTEM_PROPERTIES)
@@ -87,7 +88,7 @@ class LdapIntegrationConfigTest {
     }
 
     @Test
-    void jndiAppliesTheConfiguredTimeoutDuringHandshakeOnAHostnameAwareSocket() throws Exception {
+    void jndiFallsBackToHostnameAwareSocketAndAppliesHandshakeTimeout() throws Exception {
         var environment = new LdapConfigEnvironment(new MapPropertySource("ldap",
                 Map.of("ldap.base.url", "ldaps://localhost:636")));
         System.setProperty(CONNECT_TIMEOUT, "250");
@@ -100,21 +101,23 @@ class LdapIntegrationConfigTest {
         contextSource.afterPropertiesSet();
 
         var delegate = mock(SSLSocketFactory.class);
+        var factory = spy(new RecordingSocketFactory(delegate));
         var socket = mock(SSLSocket.class);
         when(delegate.createSocket("localhost", 636)).thenReturn(socket);
         when(socket.getSSLParameters()).thenReturn(new SSLParameters());
         doThrow(new SocketTimeoutException()).when(socket).startHandshake();
-        RecordingSocketFactory.DELEGATE.set(delegate);
+        RecordingSocketFactory.INSTANCE.set(factory);
         try {
             assertThatThrownBy(contextSource::getReadOnlyContext)
                     .isInstanceOf(CommunicationException.class)
                     .hasRootCauseInstanceOf(SocketTimeoutException.class);
         } finally {
-            RecordingSocketFactory.DELEGATE.remove();
+            RecordingSocketFactory.INSTANCE.remove();
         }
 
-        var calls = inOrder(delegate, socket);
-        calls.verify(delegate).createSocket("localhost", 636);
+        var calls = inOrder(factory, socket);
+        calls.verify(factory).createSocket();
+        calls.verify(factory).createSocket("localhost", 636);
         calls.verify(socket).setSSLParameters(argThat(parameters ->
                 "LDAPS".equals(parameters.getEndpointIdentificationAlgorithm())));
         calls.verify(socket).setSoTimeout(250);
@@ -123,14 +126,14 @@ class LdapIntegrationConfigTest {
     }
 
     public static class RecordingSocketFactory extends BaseLdapSocketFactory {
-        private static final ThreadLocal<SSLSocketFactory> DELEGATE = new ThreadLocal<>();
+        private static final ThreadLocal<RecordingSocketFactory> INSTANCE = new ThreadLocal<>();
 
         public static SocketFactory getDefault() {
-            return new RecordingSocketFactory();
+            return INSTANCE.get();
         }
 
-        private RecordingSocketFactory() {
-            delegate = DELEGATE.get();
+        private RecordingSocketFactory(SSLSocketFactory delegate) {
+            this.delegate = delegate;
         }
     }
 }
