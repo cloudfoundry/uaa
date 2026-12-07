@@ -58,9 +58,9 @@ class LdapIntegrationConfigTest {
     }
 
     @Test
-    void usesHistoricalDefaultTimeout() {
+    void usesThreeMinuteDefaultTimeout() {
         assertThat(new LdapIntegrationConfig().ldapProperties(new MockEnvironment()))
-                .containsEntry(CONNECT_TIMEOUT, "1800000");
+                .containsEntry(CONNECT_TIMEOUT, "180000");
     }
 
     @ParameterizedTest

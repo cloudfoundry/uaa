@@ -16,7 +16,7 @@ import static java.util.Optional.ofNullable;
 @Configuration
 public class LdapIntegrationConfig {
     private static final String LDAP_CONNECT_TIMEOUT_MILLIS_KEY = "com.sun.jndi.ldap.connect.timeout";
-    private static final Duration DEFAULT_LDAP_CONNECT_TIMEOUT = Duration.ofMinutes(30);
+    private static final Duration DEFAULT_LDAP_CONNECT_TIMEOUT = Duration.ofMinutes(3);
 
     @Bean
     public ProcessLdapProperties ldapPropertyProcessor(Environment environment) {

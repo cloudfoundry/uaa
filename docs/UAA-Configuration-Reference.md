@@ -289,7 +289,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 |----------|---------|-------------|
 | [↪](#ldapprofilefile) `ldap.profile.file` | —| LDAP profile configuration file|
 | [↪](#ldapbaseurl) `ldap.base.url` | —| LDAP server URL|
-| [↪](#comsunjndildapconnecttimeout) `com.sun.jndi.ldap.connect.timeout` | `1800000` | Initial LDAP connection timeout in milliseconds |
+| [↪](#comsunjndildapconnecttimeout) `com.sun.jndi.ldap.connect.timeout` | `180000` | Initial LDAP connection timeout in milliseconds |
 | [↪](#ldapbaseuserdn) `ldap.base.userDn` | —| LDAP bind DN|
 | [↪](#ldapbasepassword) `ldap.base.password` | —| LDAP bind password|
 | [↪](#ldapbasesearchbase) `ldap.base.searchBase` | —| LDAP search base DN|
@@ -2964,7 +2964,7 @@ LDAP server URL (e.g. `ldap://localhost:389/` or `ldaps://ldap.example.com:636/`
 
 ### `com.sun.jndi.ldap.connect.timeout`
 
-**Default:** `1800000` (30 minutes)
+**Default:** `180000` (3 minutes)
 **Source:** JVM system property
 **Type:** Positive integer (milliseconds)
 
