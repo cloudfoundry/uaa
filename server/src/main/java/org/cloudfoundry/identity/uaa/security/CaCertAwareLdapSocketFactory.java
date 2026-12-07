@@ -77,8 +77,9 @@ public class CaCertAwareLdapSocketFactory extends SSLSocketFactory {
         return resolveDelegate().createSocket(socket, host, port, autoClose);
     }
 
-    // Inherited createSocket() throws IOException. JNDI falls back to createSocket(host, port)
-    // and still applies its handshake timeout. BCJSSE needs the host when creating the socket.
+    // The inherited createSocket() throws IOException. OpenJDK's LDAP provider catches it
+    // and calls this overload, giving BCJSSE the hostname. Applying the handshake read
+    // timeout after that fallback is JDK implementation behavior covered by LdapIntegrationConfigTest.
     @Override
     public Socket createSocket(String host, int port) throws IOException {
         return resolveDelegate().createSocket(host, port);

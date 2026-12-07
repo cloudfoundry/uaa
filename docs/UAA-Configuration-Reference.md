@@ -2969,9 +2969,9 @@ LDAP server URL (e.g. `ldap://localhost:389/` or `ldaps://ldap.example.com:636/`
 **Type:** Positive integer (milliseconds)
 
 UAA passes this value to JNDI for every LDAP identity provider. JNDI uses it for the
-TCP connection with `ldap://` and for the initial LDAP bind response. With `ldaps://`,
-JNDI uses it as the socket read timeout during the initial TLS handshake and the operating
-system controls TCP connection timing. StartTLS negotiates separately.
+TCP connection with `ldap://` and for the initial LDAP bind response. On OpenJDK 25 and 27,
+the LDAP provider also applies it as the socket read timeout for the initial `ldaps://` TLS
+handshake. The operating system controls LDAPS TCP connection timing. StartTLS negotiates separately.
 
 For example, start UAA with `-Dcom.sun.jndi.ldap.connect.timeout=10000` to use
 a 10-second timeout.
