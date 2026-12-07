@@ -31,7 +31,7 @@ springDependencyManagement = "1.1.7"
 springDocOpenapi = "3.2.1"
 statsdClient = "4.4.6"
 tomcat = "11.0.29"
-scim2Sdk = "6.1.0"
+scim2Sdk = "6.1.1"
 velocity = "2.4.1"
 xmlSecurity = "4.0.4"
 
