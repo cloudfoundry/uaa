@@ -32,7 +32,7 @@ springDocOpenapi = "3.2.1"
 statsdClient = "4.4.6"
 tomcat = "11.0.29"
 scim2Sdk = "6.1.1"
-velocity = "2.4.1"
+velocity = "2.5"
 xmlSecurity = "4.0.4"
 
 [libraries]
