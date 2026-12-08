@@ -13,10 +13,15 @@ import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTargetExcept
 import org.cloudfoundry.identity.uaa.oauth.provider.endpoint.TokenEndpoint;
 import org.cloudfoundry.identity.uaa.oauth.tls.MtlsResourcePolicies;
 import org.cloudfoundry.identity.uaa.oauth.tls.RawPeerCertificateCaptureFilter;
+import org.cloudfoundry.identity.uaa.oauth.tls.event.MtlsResourceAuthorizationEvent;
+import org.cloudfoundry.identity.uaa.oauth.tls.event.MtlsResourceAuthorizationEvent.Reason;
+import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.cloudfoundry.identity.uaa.zone.MtlsResourcePolicy;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.OAuth2Exception;
@@ -48,10 +53,11 @@ import static org.springframework.util.StringUtils.hasText;
 
 @Controller
 @RequestMapping(value = {"/oauth/token", "/oauth/mtls/token"}) //used simply because TokenEndpoint wont match /oauth/token/alias/saml-entity-id
-public class UaaTokenEndpoint extends TokenEndpoint {
+public class UaaTokenEndpoint extends TokenEndpoint implements ApplicationEventPublisherAware {
 
     private final boolean allowQueryString;
     private final IdentityZoneManager identityZoneManager;
+    private ApplicationEventPublisher eventPublisher;
 
     public UaaTokenEndpoint(
             final @Qualifier("authorizationRequestManager") OAuth2RequestFactory oAuth2RequestFactory,
@@ -155,22 +161,29 @@ public class UaaTokenEndpoint extends TokenEndpoint {
         if (resources == null || resources.length == 0) {
             return;
         }
+        Authentication client = principal instanceof Authentication authentication && authentication.isAuthenticated()
+                ? authentication
+                : null;
+        String clientId = client == null ? null : getClientId(client);
         if (resources.length > 1) {
-            throw new InvalidTargetException(
+            throw deny(client, clientId, resources[0], Reason.MULTIPLE_RESOURCES, null,
                     "the mTLS token endpoint does not support more than one resource parameter");
         }
         String resource = resources[0];
-        requireValidResourceSyntax(resource);
-        if (!(principal instanceof Authentication authentication) || !authentication.isAuthenticated()) {
+        if (!isValidResourceIndicator(resource)) {
+            throw deny(client, clientId, resource, Reason.INVALID_RESOURCE, null,
+                    "resource must be a valid absolute URI with no fragment");
+        }
+        if (client == null) {
             // Not this method's job to raise the missing-authentication error; postAccessToken /
             // getAccessToken already does, immediately after this call returns.
             return;
         }
-        String clientId = getClientId(principal);
-        if (!allowedResourcesFor(clientId).contains(resource)) {
+        ResourceDecision decision = decide(clientId, resource);
+        if (decision.refusal() != null) {
             // Deliberately does not echo the submitted resource value back into the response --
             // same reasoning as rejectNonWorkloadGrantAtMtlsEndpoint's grant_type.
-            throw new InvalidTargetException(
+            throw deny(client, clientId, resource, decision.refusal(), decision.policy(),
                     "client_id=" + clientId + " is not authorized to request the given resource");
         }
     }
@@ -179,50 +192,94 @@ public class UaaTokenEndpoint extends TokenEndpoint {
      * RFC 8707 section 2: "the resource parameter... MUST be an absolute URI... MUST NOT include a
      * fragment component."
      */
-    private static void requireValidResourceSyntax(String resource) {
-        URI uri;
+    private static boolean isValidResourceIndicator(String resource) {
         try {
-            uri = new URI(resource);
+            URI uri = new URI(resource);
+            return uri.isAbsolute() && uri.getFragment() == null;
         } catch (URISyntaxException e) {
-            throw new InvalidTargetException("resource must be a valid absolute URI with no fragment");
-        }
-        if (!uri.isAbsolute() || uri.getFragment() != null) {
-            throw new InvalidTargetException("resource must be a valid absolute URI with no fragment");
+            return false;
         }
     }
 
     /**
-     * The client's inline allowed resources or its current zone's referenced named policy. The typed
-     * field is used when set, otherwise {@code additionalInformation} is read -- the same two-step
-     * lookup {@code MtlsClaimsEnhancer} uses for the rest of this configuration. Clients loaded from
-     * the database carry their configuration in {@code additionalInformation}, so that is the path
-     * that matters in practice. Returns an empty list (authorizing nothing) rather than throwing when
-     * the client or policy cannot be loaded or parsed, so a lookup failure fails closed.
+     * Whether the client may request {@code resource}, from its inline allowed resources or its
+     * current zone's referenced named policy. The typed field is used when set, otherwise {@code
+     * additionalInformation} is read -- the same two-step lookup {@code MtlsClaimsEnhancer} uses for the
+     * rest of this configuration. Clients loaded from the database carry their configuration in {@code
+     * additionalInformation}, so that is the path that matters in practice.
+     *
+     * <p>Fails closed: a client or policy that cannot be loaded or parsed authorizes nothing. That case
+     * is reported as {@link Reason#ALLOWED_RESOURCES_UNRESOLVED} rather than folded into {@link
+     * Reason#RESOURCE_NOT_PERMITTED}, because to an operator "the policy this client references does
+     * not exist" and "this audience is not on the list" call for different fixes.
      */
-    private List<String> allowedResourcesFor(String clientId) {
+    private ResourceDecision decide(String clientId, String resource) {
         ClientDetails client;
         try {
             client = getClientDetailsService().loadClientByClientId(clientId);
         } catch (Exception e) {
-            return List.of();
+            return new ResourceDecision(Reason.ALLOWED_RESOURCES_UNRESOLVED, null);
         }
+        if (client == null) {
+            return new ResourceDecision(Reason.ALLOWED_RESOURCES_UNRESOLVED, null);
+        }
+        TlsClientAuthConfiguration typed = client instanceof UaaClientDetails uaaClient
+                ? uaaClient.getTlsClientAuthConfiguration()
+                : null;
+        boolean useTyped = typed != null
+                && (typed.getAllowedResources() != null || typed.getAllowedResourcesRef() != null);
+        String policy = useTyped
+                ? MtlsResourcePolicies.referencedPolicyName(typed)
+                : MtlsResourcePolicies.referencedPolicyName(client.getAdditionalInformation());
+        List<String> allowed;
         try {
             Map<String, MtlsResourcePolicy> policies = identityZoneManager == null
                     ? Map.of()
                     : identityZoneManager.getCurrentIdentityZone().getConfig().getMtls().getResourcePolicies();
-            if (client instanceof UaaClientDetails uaaClient) {
-                TlsClientAuthConfiguration typed = uaaClient.getTlsClientAuthConfiguration();
-                if (typed != null
-                        && (typed.getAllowedResources() != null || typed.getAllowedResourcesRef() != null)) {
-                    List<String> allowed = MtlsResourcePolicies.resolve(typed, policies);
-                    return allowed == null ? List.of() : allowed;
-                }
-            }
-            List<String> allowed = MtlsResourcePolicies.resolve(client.getAdditionalInformation(), policies);
-            return allowed == null ? List.of() : allowed;
+            allowed = useTyped
+                    ? MtlsResourcePolicies.resolve(typed, policies)
+                    : MtlsResourcePolicies.resolve(client.getAdditionalInformation(), policies);
         } catch (RuntimeException e) {
-            return List.of();
+            return new ResourceDecision(Reason.ALLOWED_RESOURCES_UNRESOLVED, policy);
         }
+        if (allowed == null || !allowed.contains(resource)) {
+            return new ResourceDecision(Reason.RESOURCE_NOT_PERMITTED, policy);
+        }
+        return new ResourceDecision(null, policy);
+    }
+
+    /** {@code refusal} is {@code null} when the resource is permitted. */
+    private record ResourceDecision(Reason refusal, String policy) {
+    }
+
+    /**
+     * Every refusal here reaches the client as the same {@code invalid_target}, and it happens after the
+     * client's authentication has already been audited as a success. Without this, the audit trail
+     * would show a successful authentication and nothing else, and the log only the generic message.
+     * Records the refusal and its reason, and logs the reason at DEBUG.
+     */
+    private InvalidTargetException deny(Authentication client, String clientId, String resource, Reason reason,
+            String policy, String message) {
+        MtlsResourceAuthorizationEvent event = MtlsResourceAuthorizationEvent.denied(
+                clientId, resource, reason, policy, client, currentZoneId());
+        if (logger.isDebugEnabled()) {
+            logger.debug(event.denialLogMessage());
+        }
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(event);
+        }
+        return new InvalidTargetException(message);
+    }
+
+    private String currentZoneId() {
+        return identityZoneManager == null
+                ? IdentityZoneHolder.getCurrentZoneId()
+                : identityZoneManager.getCurrentIdentityZoneId();
+    }
+
+    @Override
+    public void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
+        this.eventPublisher = applicationEventPublisher;
     }
 
     /**

@@ -500,6 +500,30 @@ subsequent requests, and removing the policy fails explicit resource requests as
 Existing tokens keep their original lifetime and audience. The inline property remains supported
 for existing clients.
 
+`PUT /oauth/clients/{id}` merges additional information into the stored client, so switching a
+client from a policy reference to an inline list must clear the reference in the same request with
+`"tls-client-auth-allowed-resources-ref": null`; otherwise the update is refused as mutually
+exclusive.
+
+#### Auditing resource requests and policy changes
+
+| Audit event | Recorded when | `data` |
+|---|---|---|
+| `MtlsResourceAuthorizationSuccess` | A requested `resource` is written into the token's `aud` | `resource`; `allowed_by` (`inline` or `policy`); `policy` when a named policy allowed it |
+| `MtlsResourceAuthorizationFailure` | A `resource` request is refused after the client authenticated | `resource`; `reason`; `policy` when the client references one |
+| `MtlsResourcePoliciesModified` | A zone's named policies change, through the identity-zone API (create or update) or the default zone's `uaa.mtls.resource_policies` at startup | `zone_id`; `added` and `removed` (policy name to resources); `modified` (per policy, resources `added` and `removed`) |
+
+The failure `reason` is one of `resource_not_permitted`, `allowed_resources_unresolved` (the
+referenced policy is missing or no longer valid), `invalid_resource`, `multiple_resources`, or
+`grant_type_not_permitted`. The client receives the same `invalid_target` in every case; the reason
+is also logged at `DEBUG` by `org.cloudfoundry.identity.uaa.oauth.token.UaaTokenEndpoint` or
+`org.cloudfoundry.identity.uaa.oauth.tls.MtlsClaimsEnhancer`, naming the client and policy but never
+the requested resource. The requested resource in an audit record is truncated to 256 characters.
+Policy changes are compared as sets of resources, so reordering a list, or a zone update that does
+not touch the policies, records no policy change. Client create, update, and delete audit records
+include `tls-client-auth-allowed-resources` or `tls-client-auth-allowed-resources-ref` when the
+client has one.
+
 #### Registering a `tls_client_auth` client
 
 A client opts in by setting `tls-client-auth-ca` or `tls-client-auth-ca-ref` together with exactly one subject parameter

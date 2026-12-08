@@ -1472,7 +1472,9 @@ another zone.
 
 Other zones configure the equivalent `config.mtls.resourcePolicies` map through the
 identity-zone API, with `allowedResources` as the nested list property. Default-zone YAML is
-reapplied at startup.
+reapplied at startup. A startup that changes the policies records an
+`MtlsResourcePoliciesModified` audit event, as an identity-zone API change does; see
+[auditing](UAA-Client-Authentication.md#auditing-resource-requests-and-policy-changes).
 
 **Related Properties:** `uaa.mtls.enabled`, `uaa.mtls.trust_bundles`
 

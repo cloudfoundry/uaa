@@ -86,6 +86,26 @@ public final class MtlsResourcePolicies {
         return config.getAllowedResources();
     }
 
+    /**
+     * The name of the policy a client references through {@code tls-client-auth-allowed-resources-ref},
+     * or {@code null} when it uses an inline list, has no allow-list, or the reference is not a string.
+     * Never throws and never consults the zone's policies: it says which policy a client <em>asked
+     * for</em>, so an audit record or log line can name it even when it cannot be resolved.
+     */
+    public static String referencedPolicyName(Map<String, Object> info) {
+        if (info == null) {
+            return null;
+        }
+        return info.get(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF) instanceof String name
+                ? name
+                : null;
+    }
+
+    /** As {@link #referencedPolicyName(Map)}, for the typed configuration. */
+    public static String referencedPolicyName(TlsClientAuthConfiguration config) {
+        return config == null ? null : config.getAllowedResourcesRef();
+    }
+
     public static void validateAllowedResources(List<String> allowedResources, String propertyName) {
         if (allowedResources == null || allowedResources.isEmpty()) {
             throw new InvalidClientDetailsException(propertyName + " must not be empty");
