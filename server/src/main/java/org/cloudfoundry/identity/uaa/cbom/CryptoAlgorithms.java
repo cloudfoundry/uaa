@@ -32,6 +32,7 @@ final class CryptoAlgorithms {
             entry("PS384", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-384 and MGF1 with SHA-384")),
             entry("PS512", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-512 and MGF1 with SHA-512")),
             entry("ES256", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.2", "ECDSA using P-256 and SHA-256")),
+            entry("ES256K", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.2", "ECDSA using secp256k1 and SHA-256")),
             entry("ES384", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.3", "ECDSA using P-384 and SHA-384")),
             entry("ES512", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.4", "ECDSA using P-521 and SHA-512")),
             entry("HS256", new Jws(KeyFacts.OCT, "1.2.840.113549.2.9", "HMAC using SHA-256")),
@@ -54,13 +55,34 @@ final class CryptoAlgorithms {
      * and {@code RS256} with a 4096-bit key are separate entries, since their strength differs.
      */
     static Map<String, Object> jwsAlgorithm(String alg, KeyFacts key) {
+        List<String> functions = KeyFacts.OCT.equals(key.type()) ? List.of("tag") : List.of("sign", "verify");
+        return jwsAlgorithm(alg, key, functions);
+    }
+
+    static Map<String, Object> jwsVerificationAlgorithm(String alg, KeyFacts key) {
+        Jws jws = alg == null ? null : JWS.get(alg);
+        if (jws == null || !jws.family().equals(key.type())) {
+            return null;
+        }
+        String requiredCurve = switch (alg) {
+            case "ES256" -> "nist/P-256";
+            case "ES256K" -> "secp256k1";
+            case "ES384" -> "nist/P-384";
+            case "ES512" -> "nist/P-521";
+            default -> null;
+        };
+        return requiredCurve == null || requiredCurve.equals(key.curve())
+                ? jwsAlgorithm(alg, key, List.of("verify")) : null;
+    }
+
+    private static Map<String, Object> jwsAlgorithm(String alg, KeyFacts key, List<String> functions) {
         Jws jws = JWS.get(alg);
         Map<String, Object> props = algorithmProperties(jws == null ? "unknown" : primitiveOf(jws.family()));
         props.put("parameterSetIdentifier", Integer.toString(key.size()));
         if (key.curve() != null) {
             props.put("curve", key.curve());
         }
-        props.put("cryptoFunctions", KeyFacts.OCT.equals(key.type()) ? List.of("tag") : List.of("sign", "verify"));
+        props.put("cryptoFunctions", functions);
         if (alg.startsWith("RS")) {
             props.put("padding", "pkcs1v15");
         } else if (alg.startsWith("PS")) {

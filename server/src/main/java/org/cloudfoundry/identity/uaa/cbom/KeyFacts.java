@@ -4,8 +4,8 @@ import com.nimbusds.jose.jwk.Curve;
 import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.RSAKey;
+import org.cloudfoundry.identity.uaa.oauth.KeyInfoBuilder;
 
-import java.nio.charset.StandardCharsets;
 import java.security.PublicKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
@@ -38,11 +38,9 @@ record KeyFacts(String type, int size, String curve) {
      * @throws IllegalArgumentException if a PEM value cannot be parsed; the message never contains the key
      */
     static KeyFacts ofSigningKey(String signingKey) {
-        if (signingKey == null || signingKey.isEmpty()) {
-            throw new IllegalArgumentException("Signing key is empty");
-        }
+        signingKey = KeyInfoBuilder.normalizeSigningKey(signingKey);
         if (!signingKey.startsWith("-----BEGIN")) {
-            return new KeyFacts(OCT, signingKey.getBytes(StandardCharsets.UTF_8).length * 8, null);
+            return new KeyFacts(OCT, signingKey.getBytes().length * Byte.SIZE, null);
         }
         JWK jwk;
         try {
@@ -50,6 +48,10 @@ record KeyFacts(String type, int size, String curve) {
         } catch (Exception _) {
             throw new IllegalArgumentException("Signing key could not be parsed");
         }
+        return ofJwk(jwk);
+    }
+
+    static KeyFacts ofJwk(JWK jwk) {
         return switch (jwk) {
             case RSAKey rsa -> new KeyFacts(RSA, rsa.size(), null);
             case ECKey ec -> new KeyFacts(EC, ec.size(), curveName(ec.getCurve()));
@@ -73,7 +75,7 @@ record KeyFacts(String type, int size, String curve) {
         return !OCT.equals(type);
     }
 
-    private static String curveName(Curve curve) {
-        return CURVE_NAMES.getOrDefault(curve.getName(), curve.getName());
+    static String curveName(Curve curve) {
+        return curve == null ? null : CURVE_NAMES.getOrDefault(curve.getName(), curve.getName());
     }
 }

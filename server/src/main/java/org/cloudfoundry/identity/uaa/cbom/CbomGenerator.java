@@ -1,27 +1,43 @@
 package org.cloudfoundry.identity.uaa.cbom;
 
+import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.crypto.bc.BouncyCastleFIPSProviderSingleton;
+import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.JWK;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.KeyUse;
+import com.nimbusds.jose.jwk.RSAKey;
+import lombok.extern.slf4j.Slf4j;
 import org.bouncycastle.crypto.CryptoServicesRegistrar;
+import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.home.BuildInfo;
+import org.cloudfoundry.identity.uaa.impl.config.LegacyTokenKey;
+import org.cloudfoundry.identity.uaa.logging.LogSanitizerUtil;
+import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
+import org.cloudfoundry.identity.uaa.oauth.KeyInfoService;
 import org.cloudfoundry.identity.uaa.provider.saml.SamlConfigProps;
+import org.cloudfoundry.identity.uaa.provider.saml.SamlKeyManagerFactory;
 import org.cloudfoundry.identity.uaa.provider.saml.SignatureAlgorithm;
 import org.cloudfoundry.identity.uaa.saml.SamlKey;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneProvisioning;
+import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
+import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.ClientJwtConfigRow;
 import org.cloudfoundry.identity.uaa.zone.SamlConfig;
 import org.cloudfoundry.identity.uaa.zone.TokenPolicy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.UriUtils;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.Provider;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.text.ParseException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -31,10 +47,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Builds a Cryptography Bill of Materials (CBOM) for this running UAA, in CycloneDX 1.6 JSON (ECMA-424): the
@@ -43,21 +61,25 @@ import java.util.regex.Pattern;
  * <p>The CBOM describes keys but never contains them: no private key, HMAC secret, passphrase or public key value is
  * written. Each entry about a zone carries {@code uaa:zone-id} so a future per-zone view can filter on it.
  */
+@Slf4j
 @Component
 public class CbomGenerator {
 
     static final String SPEC_VERSION = "1.6";
     static final String ZONE_ID = "uaa:zone-id";
+    static final String USAGE_ALGORITHM_REF = "uaa:usage-algorithm-ref";
 
-    private static final Logger logger = LoggerFactory.getLogger(CbomGenerator.class);
     private static final Pattern BCRYPT_COST = Pattern.compile("\\$2[abxy]?\\$(\\d{2})\\$");
 
     private final IdentityZoneProvisioning zoneProvisioning;
+    private final MultitenantJdbcClientDetailsService clientDetailsService;
     private final SamlConfigProps samlConfigProps;
     private final SignatureAlgorithm samlSignatureAlgorithm;
     private final PasswordEncoder passwordEncoder;
     private final BuildInfo buildInfo;
     private final Supplier<Provider> jcaProvider;
+    private final Supplier<Boolean> approvedOnlyMode;
+    private final Supplier<KeyInfo> legacyTokenKey;
     private final Clock clock;
     private static final int COST_NOT_READ = -1;
     private static final int COST_UNKNOWN = 0;
@@ -66,28 +88,36 @@ public class CbomGenerator {
     @Autowired
     public CbomGenerator(
             IdentityZoneProvisioning zoneProvisioning,
+            MultitenantJdbcClientDetailsService clientDetailsService,
             SamlConfigProps samlConfigProps,
             SignatureAlgorithm samlSignatureAlgorithm,
             @Qualifier("nonCachingPasswordEncoder") PasswordEncoder passwordEncoder,
             BuildInfo buildInfo) {
-        this(zoneProvisioning, samlConfigProps, samlSignatureAlgorithm, passwordEncoder, buildInfo,
-                BouncyCastleFIPSProviderSingleton::getInstance, Clock.systemUTC());
+        this(zoneProvisioning, clientDetailsService, samlConfigProps, samlSignatureAlgorithm, passwordEncoder, buildInfo,
+                BouncyCastleFIPSProviderSingleton::getInstance, CryptoServicesRegistrar::isInApprovedOnlyMode,
+                LegacyTokenKey::getLegacyTokenKeyInfo, Clock.systemUTC());
     }
 
     CbomGenerator(
             IdentityZoneProvisioning zoneProvisioning,
+            MultitenantJdbcClientDetailsService clientDetailsService,
             SamlConfigProps samlConfigProps,
             SignatureAlgorithm samlSignatureAlgorithm,
             PasswordEncoder passwordEncoder,
             BuildInfo buildInfo,
             Supplier<Provider> jcaProvider,
+            Supplier<Boolean> approvedOnlyMode,
+            Supplier<KeyInfo> legacyTokenKey,
             Clock clock) {
         this.zoneProvisioning = zoneProvisioning;
+        this.clientDetailsService = clientDetailsService;
         this.samlConfigProps = samlConfigProps;
         this.samlSignatureAlgorithm = samlSignatureAlgorithm;
         this.passwordEncoder = passwordEncoder;
         this.buildInfo = buildInfo;
         this.jcaProvider = jcaProvider;
+        this.approvedOnlyMode = approvedOnlyMode;
+        this.legacyTokenKey = legacyTokenKey;
         this.clock = clock;
     }
 
@@ -98,11 +128,29 @@ public class CbomGenerator {
 
         List<IdentityZone> zones = new ArrayList<>(zoneProvisioning.retrieveAll());
         zones.sort(Comparator.comparing((IdentityZone z) -> !z.isUaa()).thenComparing(IdentityZone::getId));
+        IdentityZone defaultZone = zones.stream().filter(IdentityZone::isUaa).findFirst().orElse(null);
+        TokenPolicy defaultTokenPolicy = tokenPolicy(defaultZone);
+        KeyInfo legacyKey = tokenKeys(defaultTokenPolicy).isEmpty() ? legacyTokenKey.get() : null;
+        SamlConfig defaultSamlConfig = samlConfig(defaultZone);
+        boolean defaultHasSamlKeys = SamlKeyManagerFactory.hasZoneKeys(defaultSamlConfig);
+        Map<String, SamlKey> uaaWideSamlKeys = uaaWideSamlKeys();
         for (IdentityZone zone : zones) {
-            addTokenKeys(components, notes, zone);
-            addZoneSamlKeys(components, notes, zone);
+            if (!zone.isActive()) {
+                notes.add(property("uaa:inactive-zone", zone.getId()));
+            }
+            addTokenKeys(components, notes, zone, defaultTokenPolicy, legacyKey);
+            addZoneSamlKeys(components, notes, zone, defaultHasSamlKeys, !uaaWideSamlKeys.isEmpty());
         }
-        addUaaWideSamlKeys(components);
+        if (!uaaWideSamlKeys.isEmpty()) {
+            String activeId = samlConfigProps.getKeys().isEmpty() ? SamlConfig.LEGACY_KEY_ID : samlConfigProps.getActiveKeyId();
+            addSamlKeys(components, "saml/uaa-wide/key/", uaaWideSamlKeys, activeId, null);
+        }
+        // Add verification-only algorithms after token signing so shared entries retain both functions.
+        Map<String, List<ClientJwtConfigRow>> clientConfigsByZone = clientDetailsService.listClientJwtConfigs().stream()
+                .collect(Collectors.groupingBy(ClientJwtConfigRow::zoneId));
+        for (IdentityZone zone : zones) {
+            addClientJwtKeys(components, notes, zone, clientConfigsByZone.getOrDefault(zone.getId(), List.of()));
+        }
         components.add(CryptoAlgorithms.samlSignatureAlgorithm(samlSignatureAlgorithm));
         components.add(CryptoAlgorithms.samlDigestAlgorithm(samlSignatureAlgorithm));
         components.add(CryptoAlgorithms.bcrypt(bcryptCost()));
@@ -140,64 +188,172 @@ public class CbomGenerator {
         return metadata;
     }
 
-    private void addTokenKeys(Components components, List<Map<String, String>> notes, IdentityZone zone) {
-        TokenPolicy policy = zone.getConfig() == null ? null : zone.getConfig().getTokenPolicy();
-        Map<String, TokenPolicy.KeyInformation> keys = policy == null ? null : policy.getKeys();
-        if (keys == null || keys.isEmpty()) {
+    private void addTokenKeys(Components components, List<Map<String, String>> notes, IdentityZone zone,
+            TokenPolicy defaultPolicy, KeyInfo legacyKey) {
+        TokenPolicy policy = tokenPolicy(zone);
+        Map<String, TokenPolicy.KeyInformation> keys = tokenKeys(policy);
+        if (keys.isEmpty()) {
             if (!zone.isUaa()) {
-                notes.add(property("uaa:token-keys-inherited-from-default-zone", zone.getId()));
+                if (!tokenKeys(defaultPolicy).isEmpty() || legacyKey != null) {
+                    notes.add(property("uaa:token-keys-inherited-from-default-zone", zone.getId()));
+                }
+            } else if (legacyKey != null) {
+                String kid = legacyKey.keyId();
+                String activeId = KeyInfoService.resolveActiveKeyId(policy, defaultPolicy, Set.of(kid));
+                String type = "MAC".equals(legacyKey.type()) ? KeyFacts.OCT : legacyKey.type();
+                KeyFacts facts = new KeyFacts(type, legacyKey.keySize(), KeyFacts.curveName(legacyKey.ecCurve()));
+                addTokenKey(components, zone, kid, activeId, facts, legacyKey.algorithm(),
+                        legacyKey.verifierCertificate().orElse(null));
             }
             return;
         }
-        String activeKeyId = activeKeyId(policy, keys);
+        String activeKeyId = KeyInfoService.resolveActiveKeyId(policy, defaultPolicy, keys.keySet());
         keys.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             String kid = entry.getKey();
             TokenPolicy.KeyInformation info = entry.getValue();
-            String keyRef = "zone/" + zone.getId() + "/token-key/" + kid;
             KeyFacts facts;
             try {
                 facts = KeyFacts.ofSigningKey(info.getSigningKey());
             } catch (IllegalArgumentException e) {
-                logger.warn("CBOM: token key {} in zone {} could not be read: {}", kid, zone.getId(), e.getMessage());
-                components.add(unreadableKey(keyRef, kid, zone, e.getMessage()));
+                log.warn("CBOM: token key {} in zone {} could not be read",
+                        LogSanitizerUtil.sanitize(kid), LogSanitizerUtil.sanitize(zone.getId()));
+                components.add(unreadableKey(tokenKeyRef(zone, kid), kid, zone, e.getMessage()));
                 return;
             }
             String alg = Optional.ofNullable(info.getSigningAlg()).orElse(defaultAlgorithm(facts));
-            Map<String, Object> algorithm = CryptoAlgorithms.jwsAlgorithm(alg, facts);
-            components.add(algorithm);
-
-            Map<String, Object> material = new LinkedHashMap<>();
-            material.put("type", facts.isAsymmetric() ? "private-key" : "secret-key");
-            material.put("id", kid);
-            material.put("state", kid.equals(activeKeyId) ? "active" : "deactivated");
-            material.put("algorithmRef", algorithm.get("bom-ref"));
-            material.put("size", facts.size());
-
-            List<Map<String, String>> properties = zoneProperties(zone);
-            properties.add(property("uaa:usage", "token-signing"));
-            properties.add(property("uaa:active-signing-key", Boolean.toString(kid.equals(activeKeyId))));
-            components.add(keyComponent(keyRef, kid, "Token signing key", material, properties));
-
-            if (info.getSigningCert() != null && !info.getSigningCert().isBlank()) {
-                addCertificate(components, keyRef + "/certificate", keyRef, info.getSigningCert(), zone, "token-signing");
-            }
+            X509Certificate certificate = facts.isAsymmetric() ? parseCertificate(info.getSigningCert()) : null;
+            addTokenKey(components, zone, kid, activeKeyId, facts, alg, certificate);
         });
     }
 
-    private void addZoneSamlKeys(Components components, List<Map<String, String>> notes, IdentityZone zone) {
-        SamlConfig saml = zone.getConfig() == null ? null : zone.getConfig().getSamlConfig();
-        if (saml == null || saml.getKeys() == null || saml.getKeys().isEmpty()) {
-            notes.add(property("uaa:saml-keys-uaa-wide-used-by-zone", zone.getId()));
-            return;
-        }
-        addSamlKeys(components, "zone/" + zone.getId() + "/saml-key/", saml.getKeys(), saml.getActiveKeyId(), zone);
+    private void addTokenKey(Components components, IdentityZone zone, String kid, String activeKeyId,
+            KeyFacts facts, String alg, X509Certificate certificate) {
+        String keyRef = tokenKeyRef(zone, kid);
+        Map<String, Object> algorithm = CryptoAlgorithms.jwsAlgorithm(alg, facts);
+        components.add(algorithm);
+        boolean selected = kid.equals(activeKeyId);
+
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("type", facts.isAsymmetric() ? "private-key" : "secret-key");
+        material.put("id", kid);
+        material.put("state", keyState(selected, zone));
+        material.put("size", facts.size());
+
+        List<Map<String, String>> properties = zoneProperties(zone);
+        properties.add(property("uaa:usage", "token-signing"));
+        properties.add(property(USAGE_ALGORITHM_REF, (String) algorithm.get("bom-ref")));
+        properties.add(property("uaa:active-signing-key", Boolean.toString(selected && zone.isActive())));
+        components.add(keyComponent(keyRef, kid, "Token signing key", material, properties));
+
+        addCertificate(components, keyRef, certificate, zone, "token-signing");
     }
 
-    private void addUaaWideSamlKeys(Components components) {
-        if (samlConfigProps == null || samlConfigProps.getKeys() == null || samlConfigProps.getKeys().isEmpty()) {
+    private static String tokenKeyRef(IdentityZone zone, String kid) {
+        return "zone/" + refSegment(zone.getId()) + "/token-key/" + refSegment(kid);
+    }
+
+    private static TokenPolicy tokenPolicy(IdentityZone zone) {
+        return zone == null || zone.getConfig() == null ? null : zone.getConfig().getTokenPolicy();
+    }
+
+    private static Map<String, TokenPolicy.KeyInformation> tokenKeys(TokenPolicy policy) {
+        return policy == null || policy.getKeys() == null ? Map.of() : policy.getKeys();
+    }
+
+    private void addClientJwtKeys(Components components, List<Map<String, String>> notes, IdentityZone zone,
+            List<ClientJwtConfigRow> clients) {
+        for (ClientJwtConfigRow client : clients) {
+            String owner = "zone/" + refSegment(zone.getId()) + "/client/" + refSegment(client.clientId());
+            try {
+                ClientJwtConfiguration config = ClientJwtConfiguration.readValue(client.config());
+                if (config == null) {
+                    continue;
+                }
+                var inlineKeys = config.getJwkSet();
+                if (inlineKeys == null) {
+                    if (config.getJwksUri() != null) {
+                        notes.add(property("uaa:client-jwks-uri-configured", owner));
+                    }
+                    continue;
+                }
+                if (!inlineKeys.getKeys().isEmpty()) {
+                    for (JWK key : JWKSet.parse(inlineKeys.getKeySetMap()).getKeys()) {
+                        addClientJwtKey(components, zone, client.clientId(), owner, key);
+                    }
+                }
+            } catch (ParseException | JOSEException | RuntimeException _) {
+                log.warn("CBOM: JWT verification keys for client {} in zone {} could not be read",
+                        LogSanitizerUtil.sanitize(client.clientId()), LogSanitizerUtil.sanitize(zone.getId()));
+                notes.add(property("uaa:client-jwt-keys-unreadable", owner));
+            }
+        }
+    }
+
+    private void addClientJwtKey(Components components, IdentityZone zone, String clientId, String owner, JWK key)
+            throws JOSEException {
+        if (!(key instanceof RSAKey || key instanceof ECKey)
+                || (key.getKeyUse() != null && !KeyUse.SIGNATURE.equals(key.getKeyUse()))) {
             return;
         }
-        addSamlKeys(components, "saml/uaa-wide/key/", samlConfigProps.getKeys(), samlConfigProps.getActiveKeyId(), null);
+        KeyFacts facts = KeyFacts.ofJwk(key);
+        String thumbprint = key.computeThumbprint().toString();
+        String kid = key.getKeyID();
+        String ref = owner + "/jwt-verification-key/" + thumbprint;
+        if (kid != null && !kid.isEmpty()) {
+            ref += "/" + refSegment(kid);
+        }
+
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("type", "public-key");
+        if (kid != null && !kid.isEmpty()) {
+            material.put("id", kid);
+        }
+        material.put("size", facts.size());
+        String configuredAlgorithm = key.getAlgorithm() == null ? null : key.getAlgorithm().getName();
+        Map<String, Object> algorithm = CryptoAlgorithms.jwsVerificationAlgorithm(configuredAlgorithm, facts);
+        if (algorithm != null) {
+            components.add(algorithm);
+        }
+
+        List<Map<String, String>> properties = zoneProperties(zone);
+        properties.add(property("uaa:usage", "client-jwt-verification"));
+        properties.add(property("uaa:client-id", clientId));
+        properties.add(property("uaa:key-type", facts.type()));
+        if (facts.curve() != null) {
+            properties.add(property("uaa:key-curve", facts.curve()));
+        }
+        if (algorithm == null) {
+            properties.add(property("uaa:jws-algorithm-status", configuredAlgorithm == null ? "unpinned" : "unmapped"));
+        } else {
+            properties.add(property(USAGE_ALGORITHM_REF, (String) algorithm.get("bom-ref")));
+        }
+        components.add(keyComponent(ref, kid == null || kid.isEmpty() ? "Client JWT verification key" : kid,
+                "Client JWT verification key", material, properties));
+    }
+
+    private void addZoneSamlKeys(Components components, List<Map<String, String>> notes, IdentityZone zone,
+            boolean defaultHasKeys, boolean uaaWideHasKeys) {
+        SamlConfig saml = samlConfig(zone);
+        if (SamlKeyManagerFactory.hasZoneKeys(saml)) {
+            addSamlKeys(components, "zone/" + refSegment(zone.getId()) + "/saml-key/", saml.getKeys(), saml.getActiveKeyId(), zone);
+        } else if (defaultHasKeys) {
+            notes.add(property("uaa:saml-keys-inherited-from-default-zone", zone.getId()));
+        } else if (uaaWideHasKeys) {
+            notes.add(property("uaa:saml-keys-uaa-wide-used-by-zone", zone.getId()));
+        }
+    }
+
+    private static SamlConfig samlConfig(IdentityZone zone) {
+        return zone == null || zone.getConfig() == null ? null : zone.getConfig().getSamlConfig();
+    }
+
+    private Map<String, SamlKey> uaaWideSamlKeys() {
+        if (!samlConfigProps.getKeys().isEmpty()) {
+            return samlConfigProps.getKeys();
+        }
+        String certificate = samlConfigProps.legacySamlCertificate();
+        return certificate == null ? Map.of()
+                : Map.of(SamlConfig.LEGACY_KEY_ID, new SamlKey(null, null, certificate));
     }
 
     /** Reads only each key's certificate; the private key and its passphrase are never touched. */
@@ -205,38 +361,50 @@ public class CbomGenerator {
             IdentityZone zone) {
         keys.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
             String keyId = entry.getKey();
-            String keyRef = refPrefix + keyId;
+            String keyRef = refPrefix + refSegment(keyId);
             String certificate = entry.getValue() == null ? null : entry.getValue().getCertificate();
             X509Certificate x509 = parseCertificate(certificate);
 
             Map<String, Object> material = new LinkedHashMap<>();
             material.put("type", "private-key");
             material.put("id", keyId);
-            material.put("state", keyId.equals(activeKeyId) ? "active" : "deactivated");
-            material.put("algorithmRef", CryptoAlgorithms.samlSignatureRef(samlSignatureAlgorithm));
+            List<Map<String, String>> properties = scopeProperties(zone);
+            properties.add(property("uaa:usage", "saml-signing"));
             if (x509 != null) {
-                material.put("size", KeyFacts.ofPublicKey(x509.getPublicKey()).size());
+                material.put("state", keyState(keyId.equals(activeKeyId), zone));
+                int size = KeyFacts.ofPublicKey(x509.getPublicKey()).size();
+                if (size > 0) {
+                    material.put("size", size);
+                }
+                properties.add(property(USAGE_ALGORITHM_REF, CryptoAlgorithms.samlSignatureRef(samlSignatureAlgorithm)));
+            } else {
+                properties.add(property("uaa:cbom:error", "SAML certificate could not be read"));
             }
 
-            List<Map<String, String>> properties = zone == null ? new ArrayList<>() : zoneProperties(zone);
-            properties.add(property("uaa:usage", "saml-signing"));
-            if (zone == null) {
-                properties.add(property("uaa:scope", "uaa-wide"));
-            }
             components.add(keyComponent(keyRef, keyId, "SAML signing key", material, properties));
 
-            if (certificate != null) {
-                addCertificate(components, keyRef + "/certificate", keyRef, certificate, zone, "saml-signing");
-            }
+            addCertificate(components, keyRef, x509, zone, "saml-signing");
         });
     }
 
-    private void addCertificate(Components components, String ref, String keyRef, String pem, IdentityZone zone,
+    private void addCertificate(Components components, String keyRef, X509Certificate x509, IdentityZone zone,
             String usage) {
-        X509Certificate x509 = parseCertificate(pem);
         if (x509 == null) {
             return;
         }
+        String publicKeyRef = keyRef + "/certificate/public-key";
+        KeyFacts facts = KeyFacts.ofPublicKey(x509.getPublicKey());
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("type", "public-key");
+        if (facts.size() > 0) {
+            material.put("size", facts.size());
+        }
+        List<Map<String, String>> keyProperties = scopeProperties(zone);
+        keyProperties.add(property("uaa:usage", "certificate-subject-public-key"));
+        keyProperties.add(property("uaa:key-type", facts.type()));
+        components.add(keyComponent(publicKeyRef, "Certificate subject public key", "Certificate subject public key",
+                material, keyProperties));
+
         Map<String, Object> signatureAlgorithm =
                 CryptoAlgorithms.certificateSignatureAlgorithm(x509.getSigAlgName(), x509.getSigAlgOID());
         components.add(signatureAlgorithm);
@@ -247,7 +415,7 @@ public class CbomGenerator {
         certificateProperties.put("notValidBefore", x509.getNotBefore().toInstant().toString());
         certificateProperties.put("notValidAfter", x509.getNotAfter().toInstant().toString());
         certificateProperties.put("signatureAlgorithmRef", signatureAlgorithm.get("bom-ref"));
-        certificateProperties.put("subjectPublicKeyRef", keyRef);
+        certificateProperties.put("subjectPublicKeyRef", publicKeyRef);
         certificateProperties.put("certificateFormat", "X.509");
 
         Map<String, Object> crypto = new LinkedHashMap<>();
@@ -256,10 +424,10 @@ public class CbomGenerator {
 
         Map<String, Object> component = new LinkedHashMap<>();
         component.put("type", "cryptographic-asset");
-        component.put("bom-ref", ref);
+        component.put("bom-ref", keyRef + "/certificate");
         component.put("name", x509.getSubjectX500Principal().getName());
         component.put("cryptoProperties", crypto);
-        List<Map<String, String>> properties = zone == null ? new ArrayList<>() : zoneProperties(zone);
+        List<Map<String, String>> properties = scopeProperties(zone);
         properties.add(property("uaa:usage", usage));
         component.put("properties", properties);
         components.add(component);
@@ -270,7 +438,7 @@ public class CbomGenerator {
         try {
             provider = jcaProvider.get();
         } catch (RuntimeException | LinkageError e) {
-            logger.warn("CBOM: JCA provider could not be read: {}", e.toString());
+            log.warn("CBOM: JCA provider could not be read: {}", e.toString());
             return;
         }
         if (provider == null) {
@@ -283,17 +451,17 @@ public class CbomGenerator {
         component.put("version", provider.getVersionStr());
         component.put("description", provider.getInfo());
         List<Map<String, String>> properties = new ArrayList<>();
-        properties.add(property("uaa:usage", "jws-signing-provider"));
-        properties.add(property("uaa:fips-approved-only-mode", Boolean.toString(approvedOnlyMode())));
+        properties.add(property("uaa:usage", "asymmetric-jws-signing-provider"));
+        properties.add(property("uaa:fips-approved-only-mode-on-reporting-thread", readApprovedOnlyMode()));
         component.put("properties", properties);
         components.add(component);
     }
 
-    private static boolean approvedOnlyMode() {
+    private String readApprovedOnlyMode() {
         try {
-            return CryptoServicesRegistrar.isInApprovedOnlyMode();
+            return approvedOnlyMode.get().toString();
         } catch (RuntimeException | LinkageError _) {
-            return false;
+            return "unknown";
         }
     }
 
@@ -308,19 +476,18 @@ public class CbomGenerator {
                     cost = Integer.parseInt(matcher.group(1));
                 }
             } catch (RuntimeException e) {
-                logger.warn("CBOM: bcrypt cost could not be read: {}", e.toString());
+                log.warn("CBOM: bcrypt cost could not be read: {}", e.toString());
             }
             bcryptCost = cost;
         }
         return cost == COST_UNKNOWN ? null : cost;
     }
 
-    private static String activeKeyId(TokenPolicy policy, Map<String, TokenPolicy.KeyInformation> keys) {
-        String activeKeyId = policy.getActiveKeyId();
-        if ((activeKeyId == null || activeKeyId.isBlank()) && keys.size() == 1) {
-            return keys.keySet().iterator().next();
+    private static String keyState(boolean selected, IdentityZone zone) {
+        if (!selected) {
+            return "deactivated";
         }
-        return activeKeyId;
+        return zone == null || zone.isActive() ? "active" : "suspended";
     }
 
     private static String defaultAlgorithm(KeyFacts facts) {
@@ -364,15 +531,24 @@ public class CbomGenerator {
         try {
             return (X509Certificate) CertificateFactory.getInstance("X.509")
                     .generateCertificate(new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            logger.warn("CBOM: certificate could not be parsed: {}", e.toString());
+        } catch (CertificateException | RuntimeException _) {
+            log.warn("CBOM: certificate could not be parsed");
             return null;
         }
+    }
+
+    private static String refSegment(String value) {
+        return UriUtils.encodePathSegment(value, StandardCharsets.UTF_8);
+    }
+
+    private static List<Map<String, String>> scopeProperties(IdentityZone zone) {
+        return zone == null ? new ArrayList<>(List.of(property("uaa:scope", "uaa-wide"))) : zoneProperties(zone);
     }
 
     private static List<Map<String, String>> zoneProperties(IdentityZone zone) {
         List<Map<String, String>> properties = new ArrayList<>();
         properties.add(property(ZONE_ID, zone.getId()));
+        properties.add(property("uaa:zone-active", Boolean.toString(zone.isActive())));
         if (zone.getSubdomain() != null && !zone.getSubdomain().isEmpty()) {
             properties.add(property("uaa:zone-subdomain", zone.getSubdomain()));
         }

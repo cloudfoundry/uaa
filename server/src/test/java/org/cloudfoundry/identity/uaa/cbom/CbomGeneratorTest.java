@@ -1,5 +1,8 @@
 package org.cloudfoundry.identity.uaa.cbom;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -7,12 +10,18 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.cloudfoundry.identity.uaa.home.BuildInfo;
+import org.cloudfoundry.identity.uaa.impl.config.LegacyTokenKey;
+import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
+import org.cloudfoundry.identity.uaa.oauth.KeyInfoBuilder;
 import org.cloudfoundry.identity.uaa.provider.saml.SamlConfigProps;
 import org.cloudfoundry.identity.uaa.provider.saml.SignatureAlgorithm;
 import org.cloudfoundry.identity.uaa.saml.SamlKey;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneProvisioning;
+import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
+import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService.ClientJwtConfigRow;
+import org.cloudfoundry.identity.uaa.zone.SamlConfig;
 import org.cloudfoundry.identity.uaa.zone.TokenPolicy;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +39,7 @@ import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Clock;
 import java.time.Instant;
@@ -39,6 +49,7 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -58,9 +69,12 @@ class CbomGeneratorTest {
     private static X509Certificate samlCert;
 
     private IdentityZoneProvisioning zoneProvisioning;
+    private MultitenantJdbcClientDetailsService clientDetailsService;
     private SamlConfigProps samlConfigProps;
     private IdentityZone defaultZone;
     private IdentityZone otherZone;
+    private KeyInfo legacyKey;
+    private Supplier<Boolean> approvedOnlyMode;
 
     @BeforeAll
     static void createKeys() throws Exception {
@@ -86,13 +100,15 @@ class CbomGeneratorTest {
     @BeforeEach
     void setUp() {
         zoneProvisioning = mock(IdentityZoneProvisioning.class);
+        clientDetailsService = mock(MultitenantJdbcClientDetailsService.class);
         samlConfigProps = new SamlConfigProps();
+        approvedOnlyMode = () -> true;
 
         defaultZone = IdentityZone.getUaa();
         TokenPolicy defaultPolicy = new TokenPolicy();
         defaultPolicy.setKeyInformation(Map.of(
                 "rsa-key", keyInformation(rsaKeyPem, "RS256", rsaCertPem),
-                "hmac-key", keyInformation(HMAC_SECRET, null, null)));
+                "hmac-key", keyInformation(HMAC_SECRET, null, rsaCertPem)));
         defaultPolicy.setActiveKeyId("rsa-key");
         defaultZone.getConfig().setTokenPolicy(defaultPolicy);
 
@@ -136,10 +152,11 @@ class CbomGeneratorTest {
                     .containsEntry("id", "rsa-key")
                     .containsEntry("state", "active")
                     .containsEntry("size", 2048)
-                    .containsEntry("algorithmRef", "crypto/algorithm/RS256-2048");
+                    .doesNotContainKey("algorithmRef");
             assertThat(properties(key)).contains(
                     Map.of("name", "uaa:zone-id", "value", "uaa"),
                     Map.of("name", "uaa:usage", "value", "token-signing"),
+                    Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF, "value", "crypto/algorithm/RS256-2048"),
                     Map.of("name", "uaa:active-signing-key", "value", "true"));
         }
 
@@ -167,7 +184,11 @@ class CbomGeneratorTest {
                     .containsEntry("type", "secret-key")
                     .containsEntry("state", "deactivated")
                     .containsEntry("size", secretBits)
-                    .containsEntry("algorithmRef", "crypto/algorithm/HS256-" + secretBits);
+                    .doesNotContainKey("algorithmRef");
+            assertThat(properties(key)).contains(Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF,
+                    "value", "crypto/algorithm/HS256-" + secretBits));
+            assertThat(components(generate())).extracting(component -> component.get("bom-ref"))
+                    .doesNotContain("zone/uaa/token-key/hmac-key/certificate");
             Map<String, Object> algorithmProperties =
                     map(map(component("crypto/algorithm/HS256-" + secretBits).get("cryptoProperties")).get("algorithmProperties"));
             assertThat(algorithmProperties)
@@ -190,15 +211,74 @@ class CbomGeneratorTest {
         }
 
         @Test
+        void reportsLegacySignerAndItsInheritingZoneWithoutTheSecret() {
+            defaultZone.getConfig().setTokenPolicy(new TokenPolicy());
+            otherZone.getConfig().setTokenPolicy(new TokenPolicy());
+            legacyKey = KeyInfoBuilder.build(LegacyTokenKey.LEGACY_TOKEN_KEY_ID, HMAC_SECRET, "https://uaa.example.org");
+
+            Map<String, Object> bom = generate();
+            Map<String, Object> key = component(bom, "zone/uaa/token-key/" + LegacyTokenKey.LEGACY_TOKEN_KEY_ID);
+
+            assertThat(material(key)).containsEntry("type", "secret-key").containsEntry("state", "active");
+            assertThat(properties(key)).contains(Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF,
+                    "value", "crypto/algorithm/HS256-" + HMAC_SECRET.length() * Byte.SIZE));
+            assertThat(metadataProperties(bom))
+                    .contains(Map.of("name", "uaa:token-keys-inherited-from-default-zone", "value", "other-zone-id"));
+            assertThat(JsonUtils.writeValueAsString(bom)).doesNotContain(HMAC_SECRET);
+        }
+
+        @Test
+        void multiKeyZoneFallsBackToDefaultKeyIdAndNormalizesPem() {
+            otherZone.getConfig().getTokenPolicy().setKeyInformation(Map.of(
+                    "rsa-key", keyInformation("\n " + rsaKeyPem, null, null),
+                    "ec-key", keyInformation(ecKeyPem, "ES384", null)));
+
+            Map<String, Object> key = component("zone/other-zone-id/token-key/rsa-key");
+
+            assertThat(material(key)).containsEntry("type", "private-key")
+                    .containsEntry("size", 2048).containsEntry("state", "active");
+            assertThat(properties(key)).contains(Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF,
+                    "value", "crypto/algorithm/RS256-2048"));
+        }
+
+        @Test
+        void reportsSelectedKeyInDisabledZoneAsSuspended() {
+            otherZone.setActive(false);
+            Map<String, Object> bom = generate();
+            Map<String, Object> key = component(bom, "zone/other-zone-id/token-key/ec-key");
+
+            assertThat(material(key)).containsEntry("state", "suspended");
+            assertThat(properties(key)).contains(Map.of("name", "uaa:zone-active", "value", "false"),
+                    Map.of("name", "uaa:active-signing-key", "value", "false"));
+            assertThat(metadataProperties(bom)).contains(Map.of("name", "uaa:inactive-zone", "value", "other-zone-id"));
+        }
+
+        @Test
         void signingCertificateIsListed() {
             Map<String, Object> certificate = component("zone/uaa/token-key/rsa-key/certificate");
 
             Map<String, Object> props = map(map(certificate.get("cryptoProperties")).get("certificateProperties"));
             assertThat(props)
                     .containsEntry("subjectName", "CN=token-signer")
-                    .containsEntry("subjectPublicKeyRef", "zone/uaa/token-key/rsa-key")
+                    .containsEntry("subjectPublicKeyRef", "zone/uaa/token-key/rsa-key/certificate/public-key")
                     .containsEntry("signatureAlgorithmRef", "crypto/algorithm/x509-sha256withrsa")
                     .containsEntry("certificateFormat", "X.509");
+            assertThat(material(component((String) props.get("subjectPublicKeyRef"))))
+                    .containsEntry("type", "public-key").containsEntry("size", 2048);
+        }
+
+        @Test
+        void keyIdWithSlashesCannotCollideWithACertificatePublicKeyRef() {
+            defaultZone.getConfig().getTokenPolicy().setKeyInformation(Map.of(
+                    "rsa-key", keyInformation(rsaKeyPem, "RS256", rsaCertPem),
+                    "rsa-key/certificate/public-key", keyInformation(rsaKeyPem, "RS256", null)));
+
+            Map<String, Object> bom = generate();
+
+            assertThat(material(component(bom, "zone/uaa/token-key/rsa-key/certificate/public-key")))
+                    .containsEntry("type", "public-key");
+            assertThat(material(component(bom, "zone/uaa/token-key/rsa-key%2Fcertificate%2Fpublic-key")))
+                    .containsEntry("type", "private-key");
         }
 
         @Test
@@ -236,11 +316,16 @@ class CbomGeneratorTest {
                     .containsEntry("type", "private-key")
                     .containsEntry("state", "active")
                     .containsEntry("size", 3072)
-                    .containsEntry("algorithmRef", "crypto/algorithm/saml-rsa-sha-256");
+                    .doesNotContainKey("algorithmRef");
+            assertThat(properties(key)).contains(Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF,
+                    "value", "crypto/algorithm/saml-rsa-sha-256"));
             Map<String, Object> certificate = map(map(component("zone/other-zone-id/saml-key/zone-saml/certificate")
                     .get("cryptoProperties")).get("certificateProperties"));
             assertThat(certificate)
-                    .containsEntry("notValidAfter", samlCert.getNotAfter().toInstant().toString());
+                    .containsEntry("notValidAfter", samlCert.getNotAfter().toInstant().toString())
+                    .containsEntry("subjectPublicKeyRef", "zone/other-zone-id/saml-key/zone-saml/certificate/public-key");
+            assertThat(material(component((String) certificate.get("subjectPublicKeyRef"))))
+                    .containsEntry("type", "public-key").containsEntry("size", 3072);
         }
 
         @Test
@@ -257,18 +342,64 @@ class CbomGeneratorTest {
                     .doesNotContain(Map.of("name", "uaa:saml-keys-uaa-wide-used-by-zone", "value", "other-zone-id"));
         }
 
+        @Test
+        void keylessZoneInheritsStoredDefaultZoneSamlCredentialBeforeUaaProperties() {
+            defaultZone.getConfig().getSamlConfig().setKeys(Map.of("stored",
+                    new SamlKey(samlKeyPem, SAML_PASSPHRASE, samlCertPem)));
+            defaultZone.getConfig().getSamlConfig().setActiveKeyId("stored");
+            otherZone.getConfig().getSamlConfig().setKeys(Map.of());
+            samlConfigProps.setKeys(Map.of("property", new SamlKey(rsaKeyPem, null, rsaCertPem)));
+            samlConfigProps.setActiveKeyId("property");
+
+            Map<String, Object> bom = generate();
+
+            assertThat(metadataProperties(bom))
+                    .contains(Map.of("name", "uaa:saml-keys-inherited-from-default-zone", "value", "other-zone-id"))
+                    .doesNotContain(Map.of("name", "uaa:saml-keys-uaa-wide-used-by-zone", "value", "other-zone-id"));
+            assertThat(material(component(bom, "zone/uaa/saml-key/stored"))).containsEntry("size", 3072);
+            assertThat(material(component(bom, "saml/uaa-wide/key/property"))).containsEntry("size", 2048);
+        }
+
+        @Test
+        void reportsLegacyUaaWideSamlCredentialWhenThereIsNoKeyMap() {
+            samlConfigProps.setServiceProviderKey(samlKeyPem);
+            samlConfigProps.setServiceProviderCertificate(samlCertPem);
+
+            Map<String, Object> bom = generate();
+            String ref = "saml/uaa-wide/key/" + SamlConfig.LEGACY_KEY_ID;
+
+            assertThat(material(component(bom, ref))).containsEntry("size", 3072).containsEntry("state", "active");
+            assertThat(component(bom, ref + "/certificate")).isNotEmpty();
+            assertThat(metadataProperties(bom))
+                    .contains(Map.of("name", "uaa:saml-keys-uaa-wide-used-by-zone", "value", "uaa"));
+        }
+
+        @Test
+        void doesNotMarkAnUnreadableLegacySamlCertificateActive() {
+            samlConfigProps.setServiceProviderKey(samlKeyPem);
+            samlConfigProps.setServiceProviderCertificate("unreadable fixture certificate");
+
+            Map<String, Object> key = component("saml/uaa-wide/key/" + SamlConfig.LEGACY_KEY_ID);
+
+            assertThat(material(key)).doesNotContainKeys("state", "size");
+            assertThat(properties(key)).contains(Map.of("name", "uaa:cbom:error", "value", "SAML certificate could not be read"));
+        }
+
         @ParameterizedTest
         @CsvSource({
-                "SHA1, RSA-SHA1, 1.2.840.113549.1.1.5",
-                "SHA256, RSA-SHA256, 1.2.840.113549.1.1.11",
-                "SHA512, RSA-SHA512, 1.2.840.113549.1.1.13"
+                "SHA1, RSA-SHA1, 1.2.840.113549.1.1.5, sha-1",
+                "SHA256, RSA-SHA256, 1.2.840.113549.1.1.11, sha-256",
+                "SHA512, RSA-SHA512, 1.2.840.113549.1.1.13, sha-512"
         })
-        void signatureAlgorithmFollowsConfiguration(SignatureAlgorithm configured, String name, String oid) {
+        void signatureAlgorithmFollowsConfiguration(SignatureAlgorithm configured, String name, String oid, String digestName) {
             Map<String, Object> bom = generator(configured).generate();
 
             Map<String, Object> algorithm = component(bom, CryptoAlgorithms.samlSignatureRef(configured));
             assertThat(algorithm).containsEntry("name", name);
             assertThat(map(algorithm.get("cryptoProperties"))).containsEntry("oid", oid);
+            Map<String, Object> digest = component(bom, "crypto/algorithm/" + digestName);
+            assertThat(map(map(digest.get("cryptoProperties")).get("algorithmProperties")))
+                    .containsEntry("cryptoFunctions", List.of("digest"));
         }
     }
 
@@ -286,6 +417,19 @@ class CbomGeneratorTest {
         Map<String, Object> provider = component("provider/TestProvider");
 
         assertThat(provider).containsEntry("type", "library").containsEntry("version", "9.9");
+        assertThat(properties(provider)).contains(
+                Map.of("name", "uaa:usage", "value", "asymmetric-jws-signing-provider"),
+                Map.of("name", "uaa:fips-approved-only-mode-on-reporting-thread", "value", "true"));
+    }
+
+    @Test
+    void unreadableFipsModeIsReportedAsUnknown() {
+        approvedOnlyMode = () -> {
+            throw new IllegalStateException("mode unavailable");
+        };
+
+        assertThat(properties(component("provider/TestProvider"))).contains(
+                Map.of("name", "uaa:fips-approved-only-mode-on-reporting-thread", "value", "unknown"));
     }
 
     @Test
@@ -312,6 +456,53 @@ class CbomGeneratorTest {
         }
     }
 
+    @Test
+    void reportsClientJwtKeysByZoneWithoutExportingKeyMaterialOrRemoteUrl() throws Exception {
+        RSAKey key = new RSAKey.Builder((RSAPublicKey) samlCert.getPublicKey())
+                .keyID("verify/key").algorithm(JWSAlgorithm.RS256).build();
+        RSAKey unpinned = new RSAKey.Builder((RSAPublicKey) samlCert.getPublicKey()).keyID("unpinned").build();
+        String inline = JsonUtils.writeValueAsString(Map.of("jwks", new JWKSet(List.of(key, unpinned)).toJSONObject()));
+        when(clientDetailsService.listClientJwtConfigs()).thenReturn(List.of(
+                new ClientJwtConfigRow("other-zone-id", "broken", "invalid JSON"),
+                new ClientJwtConfigRow("other-zone-id", "inline", inline),
+                new ClientJwtConfigRow("uaa", "inline", "{\"jwks_uri\":\"https://example.invalid/keys?token=do-not-export\"}")));
+
+        Map<String, Object> bom = generate();
+        Map<String, Object> verificationKey = component(bom,
+                "zone/other-zone-id/client/inline/jwt-verification-key/" + key.computeThumbprint() + "/verify%2Fkey");
+        assertThat(material(verificationKey))
+                .containsEntry("type", "public-key")
+                .containsEntry("id", "verify/key")
+                .containsEntry("size", 3072)
+                .doesNotContainKey("algorithmRef");
+        Map<String, Object> algorithm = component(bom, "crypto/algorithm/RS256-3072");
+        assertThat(map(map(algorithm.get("cryptoProperties")).get("algorithmProperties")))
+                .containsEntry("cryptoFunctions", List.of("verify"));
+        assertThat(properties(verificationKey)).contains(
+                Map.of("name", "uaa:zone-id", "value", "other-zone-id"),
+                Map.of("name", "uaa:client-id", "value", "inline"),
+                Map.of("name", CbomGenerator.USAGE_ALGORITHM_REF, "value", "crypto/algorithm/RS256-3072"));
+        Map<String, Object> unpinnedKey = component(bom,
+                "zone/other-zone-id/client/inline/jwt-verification-key/" + unpinned.computeThumbprint() + "/unpinned");
+        assertThat(material(unpinnedKey)).doesNotContainKey("algorithmRef");
+        assertThat(properties(unpinnedKey))
+                .contains(Map.of("name", "uaa:jws-algorithm-status", "value", "unpinned"))
+                .noneMatch(property -> CbomGenerator.USAGE_ALGORITHM_REF.equals(property.get("name")));
+        assertThat(metadataProperties(bom)).contains(
+                Map.of("name", "uaa:client-jwt-keys-unreadable", "value", "zone/other-zone-id/client/broken"),
+                Map.of("name", "uaa:client-jwks-uri-configured", "value", "zone/uaa/client/inline"));
+        assertThat(JsonUtils.writeValueAsString(bom)).doesNotContain(key.getModulus().toString(), "do-not-export");
+    }
+
+    @Test
+    void omitsAnIncompatibleJwsAlgorithmForAClientKey() {
+        KeyFacts p384 = new KeyFacts(KeyFacts.EC, 384, "nist/P-384");
+
+        assertThat(CryptoAlgorithms.jwsVerificationAlgorithm("ES256", p384)).isNull();
+        assertThat(CryptoAlgorithms.jwsVerificationAlgorithm("ES384", p384))
+                .containsEntry("bom-ref", "crypto/algorithm/ES384-384");
+    }
+
     @ParameterizedTest
     @CsvSource({"1024, 80", "2048, 112", "3072, 128", "4096, 128", "7680, 192", "15360, 256", "512, 0"})
     void rsaSecurityLevelFollowsNistSp80057(int modulusBits, int level) {
@@ -327,8 +518,8 @@ class CbomGeneratorTest {
         when(buildInfo.getVersion()).thenReturn("1.2.3");
         Provider provider = new Provider("TestProvider", "9.9", "test provider") {
         };
-        return new CbomGenerator(zoneProvisioning, samlConfigProps, samlAlgorithm, new BCryptPasswordEncoder(4),
-                buildInfo, () -> provider, Clock.fixed(NOW, ZoneOffset.UTC));
+        return new CbomGenerator(zoneProvisioning, clientDetailsService, samlConfigProps, samlAlgorithm, new BCryptPasswordEncoder(4),
+                buildInfo, () -> provider, approvedOnlyMode, () -> legacyKey, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private Map<String, Object> component(String ref) {

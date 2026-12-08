@@ -1,5 +1,6 @@
 package org.cloudfoundry.identity.uaa.cbom;
 
+import com.jayway.jsonpath.JsonPath;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
 import org.cloudfoundry.identity.uaa.audit.AuditEventType;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
@@ -9,6 +10,7 @@ import org.cloudfoundry.identity.uaa.test.TestApplicationEventListener;
 import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
+import org.cloudfoundry.identity.uaa.zone.TokenPolicy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,7 +76,62 @@ class CbomEndpointMockMvcTests {
                 "zone/uaa/token-key/key-id-1",
                 "crypto/algorithm/RS256-2048",
                 "saml/uaa-wide/key/key1",
-                "crypto/algorithm/bcrypt");
+                "crypto/algorithm/bcrypt")
+                .anyMatch(ref -> ref.startsWith("zone/uaa/client/client_with_jwks_trust/jwt-verification-key/"));
+        List<String> remoteClients = JsonPath.read(body,
+                "$.metadata.properties[?(@.name == 'uaa:client-jwks-uri-configured')].value");
+        assertThat(remoteClients).contains("zone/uaa/client/client_with_allowpublic_and_jwks_uri_trust");
+    }
+
+    @Test
+    void includesPersistedSigningAndClientVerificationKeysFromAnotherZone() throws Exception {
+        String zoneId = generator.generate().toLowerCase(Locale.ROOT);
+        IdentityZone zone = new IdentityZone();
+        zone.setId(zoneId);
+        zone.setSubdomain(zoneId);
+        zone.setName("CBOM test");
+        TokenPolicy.KeyInformation signingKey = new TokenPolicy.KeyInformation();
+        signingKey.setSigningKey(generator.generate());
+        zone.getConfig().getTokenPolicy().setKeyInformation(Map.of("tenant-signer", signingKey));
+        mockMvc.perform(post("/identity-zones")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType("application/json")
+                        .content(JsonUtils.writeValueAsString(zone)))
+                .andExpect(status().isCreated());
+
+        String jwks = mockMvc.perform(get("/token_keys"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String clientId = "client_with_jwks_trust";
+        UaaClientDetails client = new UaaClientDetails(clientId, null, "uaa.none", "client_credentials", "uaa.none");
+        client.setClientSecret(generator.generate());
+        client.setClientJwtConfig(JsonUtils.writeValueAsString(Map.of("jwks", JsonUtils.readValueAsMap(jwks))));
+        String registrationToken = MockMvcUtils.getClientCredentialsOAuthAccessToken(
+                mockMvc, "admin", "adminsecret", "uaa.admin,clients.admin", null);
+        mockMvc.perform(post("/oauth/clients")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + registrationToken)
+                        .header("X-Identity-Zone-Id", zoneId)
+                        .contentType("application/json")
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isCreated());
+
+        String body = mockMvc.perform(get("/cbom").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+
+        String path = "/client/" + clientId + "/jwt-verification-key/";
+        List<String> references = refs(JsonUtils.readValueAsMap(body));
+        assertThat(references)
+                .contains("zone/" + zoneId + "/token-key/tenant-signer")
+                .anyMatch(ref -> ref.startsWith("zone/uaa" + path))
+                .anyMatch(ref -> ref.startsWith("zone/" + zoneId + path));
+        String tenantKeyRef = references.stream().filter(ref -> ref.startsWith("zone/" + zoneId + path))
+                .findFirst().orElseThrow();
+        List<String> usageRefs = JsonPath.read(body,
+                ("$.components[?(@['bom-ref'] == '%s')].properties[?(@.name == 'uaa:usage-algorithm-ref')].value")
+                        .formatted(tenantKeyRef));
+        assertThat(usageRefs).containsExactly("crypto/algorithm/RS256-2048");
+        List<List<String>> algorithmFunctions = JsonPath.read(body,
+                "$.components[?(@['bom-ref'] == 'crypto/algorithm/RS256-2048')].cryptoProperties.algorithmProperties.cryptoFunctions");
+        assertThat(algorithmFunctions).containsExactly(List.of("sign", "verify"));
     }
 
     @Test
@@ -104,19 +161,29 @@ class CbomEndpointMockMvcTests {
     void everyReadIsAudited() throws Exception {
         readEvents.clearEvents();
 
-        mockMvc.perform(get("/cbom").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
-                .andExpect(status().isOk());
+        String body = mockMvc.perform(get("/cbom").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
 
         assertThat(readEvents.getEventCount()).isOne();
         var auditEvent = readEvents.getLatestEvent().getAuditEvent();
         assertThat(auditEvent.getType()).isEqualTo(AuditEventType.CryptoInventoryRead);
         assertThat(auditEvent.getPrincipalId()).isEqualTo("admin");
         assertThat(auditEvent.getIdentityZoneId()).isEqualTo(IdentityZone.getUaaZoneId());
+        assertThat(JsonUtils.readValueAsMap(auditEvent.getData()))
+                .containsExactlyEntriesOf(Map.of("components", refs(JsonUtils.readValueAsMap(body)).size()));
     }
 
     @Test
     void noTokenIsUnauthorized() throws Exception {
         mockMvc.perform(get("/cbom"))
+                .andExpect(status().isUnauthorized());
+        assertThat(readEvents.getEventCount()).isZero();
+    }
+
+    @Test
+    void queryOnlyAdminTokenIsUnauthorized() throws Exception {
+        mockMvc.perform(get("/cbom").queryParam("access_token", adminToken))
                 .andExpect(status().isUnauthorized());
         assertThat(readEvents.getEventCount()).isZero();
     }

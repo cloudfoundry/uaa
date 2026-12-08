@@ -74,15 +74,13 @@ public final class IdentityZoneHolder {
             return keyManager;
         }
 
-        var optionalZoneSamlConfig = Optional.ofNullable(get())
+        var zoneSamlConfig = Optional.ofNullable(get())
                 .map(IdentityZone::getConfig)
-                .map(IdentityZoneConfiguration::getSamlConfig);
-        boolean zoneHasKeys = optionalZoneSamlConfig.map(SamlConfig::getKeys)
-                .map(k -> !k.isEmpty())
-                .orElse(false);
+                .map(IdentityZoneConfiguration::getSamlConfig)
+                .orElse(null);
 
-        if (zoneHasKeys) {
-            keyManager = samlKeyManagerFactory.getKeyManager(optionalZoneSamlConfig.orElse(null));
+        if (SamlKeyManagerFactory.hasZoneKeys(zoneSamlConfig)) {
+            keyManager = samlKeyManagerFactory.getKeyManager(zoneSamlConfig);
             setSamlKeyManager(keyManager);
             return keyManager;
         }
