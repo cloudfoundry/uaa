@@ -55,6 +55,8 @@ The inventory includes enabled and disabled identity zones.
 - **Token signing certificates**, if configured: subject, issuer, validity dates, signature algorithm and a reference to
   the subject public key.
 - **SAML signing keys and certificates** include the key size, active key, subject, issuer, and validity dates.
+  Certificate-only credentials are listed as certificates and public keys with usage `saml-verification`.
+  Unreadable verification certificates are listed in metadata under `uaa:saml-verification-certificate-unreadable`.
   A zone without keys inherits the default zone's stored SAML keys, then falls back to UAA-wide SAML settings,
   including the legacy service-provider credential if configured.
 - **Client JWT verification keys** from inline RSA or EC JWKS include client ID, key ID when present, type, size,

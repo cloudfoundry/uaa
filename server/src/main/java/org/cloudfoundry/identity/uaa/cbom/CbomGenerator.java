@@ -68,6 +68,8 @@ public class CbomGenerator {
     static final String SPEC_VERSION = "1.6";
     static final String ZONE_ID = "uaa:zone-id";
     static final String USAGE_ALGORITHM_REF = "uaa:usage-algorithm-ref";
+    private static final String SAML_VERIFICATION = "saml-verification";
+    private static final String UAA_WIDE_SAML_PREFIX = "saml/uaa-wide/key/";
 
     private static final Pattern BCRYPT_COST = Pattern.compile("\\$2[abxy]?\\$(\\d{2})\\$");
 
@@ -133,17 +135,23 @@ public class CbomGenerator {
         KeyInfo legacyKey = tokenKeys(defaultTokenPolicy).isEmpty() ? legacyTokenKey.get() : null;
         SamlConfig defaultSamlConfig = samlConfig(defaultZone);
         boolean defaultHasSamlKeys = SamlKeyManagerFactory.hasZoneKeys(defaultSamlConfig);
-        Map<String, SamlKey> uaaWideSamlKeys = uaaWideSamlKeys();
+        Map<String, SamlKey> uaaWideSamlKeys = samlConfigProps.getKeys();
+        String legacySamlCertificate = uaaWideSamlKeys.isEmpty() ? samlConfigProps.legacySamlCertificate() : null;
+        boolean uaaWideHasSamlKeys = !uaaWideSamlKeys.isEmpty() || legacySamlCertificate != null;
         for (IdentityZone zone : zones) {
             if (!zone.isActive()) {
                 notes.add(property("uaa:inactive-zone", zone.getId()));
             }
             addTokenKeys(components, notes, zone, defaultTokenPolicy, legacyKey);
-            addZoneSamlKeys(components, notes, zone, defaultHasSamlKeys, !uaaWideSamlKeys.isEmpty());
+            addZoneSamlKeys(components, notes, zone, defaultHasSamlKeys, uaaWideHasSamlKeys);
         }
-        if (!uaaWideSamlKeys.isEmpty()) {
-            String activeId = samlConfigProps.getKeys().isEmpty() ? SamlConfig.LEGACY_KEY_ID : samlConfigProps.getActiveKeyId();
-            addSamlKeys(components, "saml/uaa-wide/key/", uaaWideSamlKeys, activeId, null);
+        if (legacySamlCertificate != null) {
+            // The legacy certificate accessor requires a configured private key.
+            String keyId = SamlConfig.LEGACY_KEY_ID;
+            addSamlSigningKey(components, UAA_WIDE_SAML_PREFIX + keyId, keyId, true,
+                    parseCertificate(legacySamlCertificate), null);
+        } else {
+            addSamlKeys(components, notes, UAA_WIDE_SAML_PREFIX, uaaWideSamlKeys, samlConfigProps.getActiveKeyId(), null);
         }
         // Add verification-only algorithms after token signing so shared entries retain both functions.
         Map<String, List<ClientJwtConfigRow>> clientConfigsByZone = clientDetailsService.listClientJwtConfigs().stream()
@@ -335,7 +343,8 @@ public class CbomGenerator {
             boolean defaultHasKeys, boolean uaaWideHasKeys) {
         SamlConfig saml = samlConfig(zone);
         if (SamlKeyManagerFactory.hasZoneKeys(saml)) {
-            addSamlKeys(components, "zone/" + refSegment(zone.getId()) + "/saml-key/", saml.getKeys(), saml.getActiveKeyId(), zone);
+            addSamlKeys(components, notes, "zone/" + refSegment(zone.getId()) + "/saml-key/",
+                    saml.getKeys(), saml.getActiveKeyId(), zone);
         } else if (defaultHasKeys) {
             notes.add(property("uaa:saml-keys-inherited-from-default-zone", zone.getId()));
         } else if (uaaWideHasKeys) {
@@ -347,44 +356,47 @@ public class CbomGenerator {
         return zone == null || zone.getConfig() == null ? null : zone.getConfig().getSamlConfig();
     }
 
-    private Map<String, SamlKey> uaaWideSamlKeys() {
-        if (!samlConfigProps.getKeys().isEmpty()) {
-            return samlConfigProps.getKeys();
-        }
-        String certificate = samlConfigProps.legacySamlCertificate();
-        return certificate == null ? Map.of()
-                : Map.of(SamlConfig.LEGACY_KEY_ID, new SamlKey(null, null, certificate));
-    }
-
-    /** Reads only each key's certificate; the private key and its passphrase are never touched. */
-    private void addSamlKeys(Components components, String refPrefix, Map<String, SamlKey> keys, String activeKeyId,
-            IdentityZone zone) {
+    /** Checks for the presence of a private key and parses only the certificate. */
+    private void addSamlKeys(Components components, List<Map<String, String>> notes, String refPrefix,
+            Map<String, SamlKey> keys, String activeKeyId, IdentityZone zone) {
         keys.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            SamlKey key = entry.getValue();
+            if (key == null) {
+                return;
+            }
             String keyId = entry.getKey();
             String keyRef = refPrefix + refSegment(keyId);
-            String certificate = entry.getValue() == null ? null : entry.getValue().getCertificate();
-            X509Certificate x509 = parseCertificate(certificate);
-
-            Map<String, Object> material = new LinkedHashMap<>();
-            material.put("type", "private-key");
-            material.put("id", keyId);
-            List<Map<String, String>> properties = scopeProperties(zone);
-            properties.add(property("uaa:usage", "saml-signing"));
-            if (x509 != null) {
-                material.put("state", keyState(keyId.equals(activeKeyId), zone));
-                int size = KeyFacts.ofPublicKey(x509.getPublicKey()).size();
-                if (size > 0) {
-                    material.put("size", size);
-                }
-                properties.add(property(USAGE_ALGORITHM_REF, CryptoAlgorithms.samlSignatureRef(samlSignatureAlgorithm)));
+            X509Certificate x509 = parseCertificate(key.getCertificate());
+            if (key.getKey() != null) {
+                addSamlSigningKey(components, keyRef, keyId, keyId.equals(activeKeyId), x509, zone);
+            } else if (x509 != null) {
+                addCertificate(components, keyRef, x509, zone, SAML_VERIFICATION);
             } else {
-                properties.add(property("uaa:cbom:error", "SAML certificate could not be read"));
+                notes.add(property("uaa:saml-verification-certificate-unreadable", keyRef));
             }
-
-            components.add(keyComponent(keyRef, keyId, "SAML signing key", material, properties));
-
-            addCertificate(components, keyRef, x509, zone, "saml-signing");
         });
+    }
+
+    private void addSamlSigningKey(Components components, String keyRef, String keyId, boolean selected,
+            X509Certificate x509, IdentityZone zone) {
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("type", "private-key");
+        material.put("id", keyId);
+        List<Map<String, String>> properties = scopeProperties(zone);
+        properties.add(property("uaa:usage", "saml-signing"));
+        if (x509 != null) {
+            material.put("state", keyState(selected, zone));
+            int size = KeyFacts.ofPublicKey(x509.getPublicKey()).size();
+            if (size > 0) {
+                material.put("size", size);
+            }
+            properties.add(property(USAGE_ALGORITHM_REF, CryptoAlgorithms.samlSignatureRef(samlSignatureAlgorithm)));
+        } else {
+            properties.add(property("uaa:cbom:error", "SAML certificate could not be read"));
+        }
+
+        components.add(keyComponent(keyRef, keyId, "SAML signing key", material, properties));
+        addCertificate(components, keyRef, x509, zone, "saml-signing");
     }
 
     private void addCertificate(Components components, String keyRef, X509Certificate x509, IdentityZone zone,
@@ -401,6 +413,9 @@ public class CbomGenerator {
         }
         List<Map<String, String>> keyProperties = scopeProperties(zone);
         keyProperties.add(property("uaa:usage", "certificate-subject-public-key"));
+        if (SAML_VERIFICATION.equals(usage)) {
+            keyProperties.add(property("uaa:usage", SAML_VERIFICATION));
+        }
         keyProperties.add(property("uaa:key-type", facts.type()));
         components.add(keyComponent(publicKeyRef, "Certificate subject public key", "Certificate subject public key",
                 material, keyProperties));

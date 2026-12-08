@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import java.io.StringWriter;
@@ -308,6 +309,51 @@ class CbomGeneratorTest {
     @Nested
     class Saml {
 
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void selectedCertificateOnlyCredentialIsReportedForVerification(boolean uaaWide) {
+            String keyId = "verify-only";
+            Map<String, SamlKey> keys = Map.of(keyId, new SamlKey(null, null, samlCertPem));
+            if (uaaWide) {
+                samlConfigProps.setKeys(keys);
+                samlConfigProps.setActiveKeyId(keyId);
+            } else {
+                SamlConfig saml = otherZone.getConfig().getSamlConfig();
+                saml.setKeys(keys);
+                saml.setActiveKeyId(keyId);
+            }
+            String keyRef = (uaaWide ? "saml/uaa-wide/key/" : "zone/other-zone-id/saml-key/") + keyId;
+
+            Map<String, Object> bom = generate();
+
+            assertThat(components(bom)).extracting(component -> component.get("bom-ref")).doesNotContain(keyRef);
+            Map<String, Object> certificate = component(bom, keyRef + "/certificate");
+            assertThat(properties(certificate))
+                    .contains(Map.of("name", "uaa:usage", "value", "saml-verification"));
+            Map<String, Object> certificateProperties = map(map(certificate.get("cryptoProperties"))
+                    .get("certificateProperties"));
+            assertThat(certificateProperties).containsEntry("subjectPublicKeyRef", keyRef + "/certificate/public-key");
+            Map<String, Object> publicKey = component(bom, (String) certificateProperties.get("subjectPublicKeyRef"));
+            assertThat(material(publicKey)).containsEntry("type", "public-key").containsEntry("size", 3072)
+                    .doesNotContainKeys("state", "algorithmRef");
+            assertThat(properties(publicKey))
+                    .contains(Map.of("name", "uaa:usage", "value", "saml-verification"))
+                    .noneMatch(property -> CbomGenerator.USAGE_ALGORITHM_REF.equals(property.get("name")));
+        }
+
+        @Test
+        void unreadableVerificationCertificateIsReportedWithoutAddingAKey() {
+            samlConfigProps.setKeys(Map.of("verify-only", new SamlKey(null, null, "unreadable fixture certificate")));
+            String keyRef = "saml/uaa-wide/key/verify-only";
+
+            Map<String, Object> bom = generate();
+
+            assertThat(metadataProperties(bom))
+                    .contains(Map.of("name", "uaa:saml-verification-certificate-unreadable", "value", keyRef));
+            assertThat(components(bom)).extracting(component -> (String) component.get("bom-ref"))
+                    .noneMatch(ref -> ref.startsWith(keyRef));
+        }
+
         @Test
         void zoneSamlKeyIsListedFromItsCertificate() {
             Map<String, Object> key = component("zone/other-zone-id/saml-key/zone-saml");
@@ -368,7 +414,8 @@ class CbomGeneratorTest {
             Map<String, Object> bom = generate();
             String ref = "saml/uaa-wide/key/" + SamlConfig.LEGACY_KEY_ID;
 
-            assertThat(material(component(bom, ref))).containsEntry("size", 3072).containsEntry("state", "active");
+            assertThat(material(component(bom, ref)))
+                    .containsEntry("type", "private-key").containsEntry("size", 3072).containsEntry("state", "active");
             assertThat(component(bom, ref + "/certificate")).isNotEmpty();
             assertThat(metadataProperties(bom))
                     .contains(Map.of("name", "uaa:saml-keys-uaa-wide-used-by-zone", "value", "uaa"));
