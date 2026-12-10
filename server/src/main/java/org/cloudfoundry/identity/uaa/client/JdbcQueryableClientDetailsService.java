@@ -4,30 +4,23 @@ import org.cloudfoundry.identity.uaa.audit.event.EntityDeletedEvent;
 import org.cloudfoundry.identity.uaa.resources.QueryableResourceManager;
 import org.cloudfoundry.identity.uaa.resources.jdbc.AbstractQueryable;
 import org.cloudfoundry.identity.uaa.resources.jdbc.JdbcPagingListFactory;
-import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Map;
 
 @Component("clientDetailsService")
 public class JdbcQueryableClientDetailsService
         extends AbstractQueryable<ClientDetails>
         implements QueryableResourceManager<ClientDetails> {
-
-    private static final Logger logger = LoggerFactory.getLogger(JdbcQueryableClientDetailsService.class);
 
     private final MultitenantJdbcClientDetailsService delegate;
     private final IdentityZoneManager identityZoneManager;
@@ -107,20 +100,7 @@ public class JdbcQueryableClientDetailsService
             if (rs.getObject(9) != null) {
                 details.setRefreshTokenValiditySeconds(rs.getInt(9));
             }
-            String json = rs.getString(10);
-            if (json != null) {
-                try {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> additionalInformation = JsonUtils.readValue(json, Map.class);
-                    details.setAdditionalInformation(additionalInformation);
-                } catch (Exception e) {
-                    logger.warn("Could not decode JSON for additional information: {}", details, e);
-                }
-            }
-            String scopes = rs.getString(11);
-            if (scopes != null) {
-                details.setAutoApproveScopes(StringUtils.commaDelimitedListToSet(scopes));
-            }
+            MultitenantJdbcClientDetailsService.readClientMetadata(details, rs.getString(10), rs.getString(11));
             if (rs.getTimestamp(12) != null) {
                 details.addAdditionalInformation("lastModified", rs.getTimestamp(12));
             }
