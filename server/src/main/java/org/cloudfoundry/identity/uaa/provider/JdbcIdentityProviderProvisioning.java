@@ -121,6 +121,7 @@ public class JdbcIdentityProviderProvisioning implements IdentityProviderProvisi
         }
     }
 
+    @Override
     public List<IdentityProvider> retrievePage(boolean activeOnly, String zoneId, int offset, int count) {
         String pagination = " order by origin_key, id limit ? offset ?";
         if (activeOnly) {

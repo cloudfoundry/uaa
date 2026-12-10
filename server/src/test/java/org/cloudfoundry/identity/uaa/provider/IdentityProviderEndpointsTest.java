@@ -69,7 +69,7 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 class IdentityProviderEndpointsTest {
 
     @Mock
-    private JdbcIdentityProviderProvisioning mockIdentityProviderProvisioning;
+    private IdentityProviderProvisioning mockIdentityProviderProvisioning;
 
     @Mock
     private IdentityProviderConfigValidationDelegator mockIdentityProviderConfigValidationDelegator;

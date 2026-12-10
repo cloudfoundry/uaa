@@ -82,7 +82,7 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     protected static Logger logger = LoggerFactory.getLogger(IdentityProviderEndpoints.class);
 
     private final boolean aliasEntitiesEnabled;
-    private final JdbcIdentityProviderProvisioning identityProviderProvisioning;
+    private final IdentityProviderProvisioning identityProviderProvisioning;
     private final ScimGroupExternalMembershipManager scimGroupExternalMembershipManager;
     private final ScimGroupProvisioning scimGroupProvisioning;
     private final NoOpLdapLoginAuthenticationManager noOpManager = new NoOpLdapLoginAuthenticationManager();
@@ -100,7 +100,7 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     }
 
     public IdentityProviderEndpoints(
-            final @Qualifier("identityProviderProvisioning") JdbcIdentityProviderProvisioning identityProviderProvisioning,
+            final @Qualifier("identityProviderProvisioning") IdentityProviderProvisioning identityProviderProvisioning,
             final @Qualifier("externalGroupMembershipManager") ScimGroupExternalMembershipManager scimGroupExternalMembershipManager,
             final @Qualifier("scimGroupProvisioning") ScimGroupProvisioning scimGroupProvisioning,
             final @Qualifier("metaDataProviders") SamlIdentityProviderConfigurator samlConfigurator,
