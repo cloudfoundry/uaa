@@ -8,8 +8,16 @@ import org.cloudfoundry.identity.uaa.oauth.UaaTokenEnhancer;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTargetException;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetailsService;
 import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2Authentication;
+import org.cloudfoundry.identity.uaa.oauth.tls.event.MtlsResourceAuthorizationEvent;
+import org.cloudfoundry.identity.uaa.oauth.tls.event.MtlsResourceAuthorizationEvent.Reason;
 import org.cloudfoundry.identity.uaa.util.UaaSecurityContextUtils;
+import org.cloudfoundry.identity.uaa.zone.MtlsResourcePolicy;
+import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.stereotype.Component;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -44,7 +52,9 @@ import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.GRANT_TYP
  * claims, and refuses mTLS token issuance when either switch is off.
  */
 @Component
-public class MtlsClaimsEnhancer implements UaaTokenEnhancer {
+public class MtlsClaimsEnhancer implements UaaTokenEnhancer, ApplicationEventPublisherAware {
+
+    private static final Logger logger = LoggerFactory.getLogger(MtlsClaimsEnhancer.class);
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^}]++)\\}");
 
@@ -61,12 +71,17 @@ public class MtlsClaimsEnhancer implements UaaTokenEnhancer {
 
     private final TlsClientAuthentication tlsClientAuthentication;
     private final ClientDetailsService clientDetailsService;
+    private final IdentityZoneManager identityZoneManager;
+    private ApplicationEventPublisher eventPublisher;
 
     @Autowired
-    public MtlsClaimsEnhancer(TlsClientAuthentication tlsClientAuthentication,
-                               ClientDetailsService clientDetailsService) {
+    public MtlsClaimsEnhancer(
+            TlsClientAuthentication tlsClientAuthentication,
+            ClientDetailsService clientDetailsService,
+            IdentityZoneManager identityZoneManager) {
         this.tlsClientAuthentication = tlsClientAuthentication;
         this.clientDetailsService = clientDetailsService;
+        this.identityZoneManager = identityZoneManager;
     }
 
     /**
@@ -220,14 +235,28 @@ public class MtlsClaimsEnhancer implements UaaTokenEnhancer {
         String resource = authentication.getOAuth2Request().getRequestParameters()
                 .get(TlsClientAuthConfiguration.RESOURCE_PARAMETER);
         if (resource != null && !resource.isBlank()) {
-            List<String> allowedResources = config.getAllowedResources();
+            String policy = MtlsResourcePolicies.referencedPolicyName(config);
+            List<String> allowedResources;
+            try {
+                Map<String, MtlsResourcePolicy> policies = identityZoneManager
+                        .getCurrentIdentityZone().getConfig().getMtls().getResourcePolicies();
+                allowedResources = MtlsResourcePolicies.resolve(config, policies);
+            } catch (RuntimeException e) {
+                throw deny(authentication, clientId, resource, Reason.ALLOWED_RESOURCES_UNRESOLVED, policy);
+            }
             boolean workloadGrant = GRANT_TYPE_CLIENT_CREDENTIALS.equals(
                     authentication.getOAuth2Request().getGrantType());
-            if (!workloadGrant || allowedResources == null || !allowedResources.contains(resource)) {
-                throw new InvalidTargetException(
-                        "client_id=" + clientId + " is not authorized to request the given resource");
+            if (!workloadGrant) {
+                throw deny(authentication, clientId, resource, Reason.GRANT_TYPE_NOT_PERMITTED, policy);
+            }
+            if (allowedResources == null || !allowedResources.contains(resource)) {
+                throw deny(authentication, clientId, resource, Reason.RESOURCE_NOT_PERMITTED, policy);
             }
             result.put("aud", List.of(resource));
+            // Recorded where the audience is written, with the policy as it resolved at this moment: a
+            // named policy is shared and can change later without touching this client.
+            publish(MtlsResourceAuthorizationEvent.granted(
+                    clientId, resource, policy, authentication, identityZoneManager.getCurrentIdentityZoneId()));
         } else if (config.getAudTemplates() != null && !config.getAudTemplates().isEmpty()) {
             List<String> audList = new ArrayList<>();
             for (String tmpl : config.getAudTemplates()) {
@@ -246,6 +275,34 @@ public class MtlsClaimsEnhancer implements UaaTokenEnhancer {
         }
 
         return result;
+    }
+
+    /**
+     * The refusal reaches the client as the generic {@code invalid_target}; the audit record and the
+     * DEBUG line carry the reason. See {@link MtlsResourceAuthorizationEvent#denialLogMessage()} for what
+     * the log line leaves out.
+     */
+    private InvalidTargetException deny(OAuth2Authentication authentication, String clientId, String resource,
+            Reason reason, String policy) {
+        MtlsResourceAuthorizationEvent event = MtlsResourceAuthorizationEvent.denied(
+                clientId, resource, reason, policy, authentication, identityZoneManager.getCurrentIdentityZoneId());
+        if (logger.isDebugEnabled()) {
+            logger.debug(event.denialLogMessage());
+        }
+        publish(event);
+        return new InvalidTargetException(
+                "client_id=" + clientId + " is not authorized to request the given resource");
+    }
+
+    private void publish(MtlsResourceAuthorizationEvent event) {
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(event);
+        }
+    }
+
+    @Override
+    public void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
+        this.eventPublisher = applicationEventPublisher;
     }
 
     private static boolean isBoundAccessTokens(Map<String, Object> info, String clientId) {
