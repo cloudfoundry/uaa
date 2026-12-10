@@ -714,14 +714,14 @@ class ScimUserEndpointsTests {
 
     @Test
     void whenSettingAnInvalidUserMaxCount_ScimUsersEndpointShouldThrowAnException() {
-        assertThatThrownBy(() -> new ScimUserEndpoints(null, null, null, null, null, null, null, null, null, null, null, null, null, false, 0))
+        assertThatThrownBy(() -> new ScimUserEndpoints(null, null, null, null, null, null, null, null, null, null, null, null, transactionTemplate, false, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Invalid \"userMaxCount\" value (got 0). Should be positive number.");
     }
 
     @Test
     void whenSettingANegativeValueUserMaxCount_ScimUsersEndpointShouldThrowAnException() {
-        assertThatThrownBy(() -> new ScimUserEndpoints(null, null, null, null, null, null, null, null, null, null, null, null, null, false, -1))
+        assertThatThrownBy(() -> new ScimUserEndpoints(null, null, null, null, null, null, null, null, null, null, null, null, transactionTemplate, false, -1))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Invalid \"userMaxCount\" value (got -1). Should be positive number.");
     }

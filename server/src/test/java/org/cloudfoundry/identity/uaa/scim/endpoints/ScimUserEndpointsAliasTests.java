@@ -33,8 +33,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Collections;
@@ -49,7 +50,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -80,7 +80,9 @@ class ScimUserEndpointsAliasTests {
     @Mock
     private ScimUserAliasHandler scimUserAliasHandler;
     @Mock
-    private TransactionTemplate transactionTemplate;
+    private PlatformTransactionManager transactionManager;
+    @Mock
+    private TransactionStatus transactionStatus;
     @Mock
     private ApplicationEventPublisher applicationEventPublisher;
 
@@ -90,6 +92,8 @@ class ScimUserEndpointsAliasTests {
 
     @BeforeEach
     void setUp() {
+        lenient().when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(transactionStatus);
+        final TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
         final ScimUserService scimUserService = new ScimUserService(
                 scimUserAliasHandler,
                 scimUserProvisioning,
@@ -132,11 +136,12 @@ class ScimUserEndpointsAliasTests {
             scimUser.setZoneId(idzId);
             return scimUser;
         });
+    }
 
-        lenient().when(transactionTemplate.execute(any())).then(invocationOnMock -> {
-            final TransactionCallback<?> callback = invocationOnMock.getArgument(0);
-            return callback != null ? callback.doInTransaction(mock(TransactionStatus.class)) : null;
-        });
+    private void assertTransactionIsReadCommitted() {
+        final ArgumentCaptor<TransactionDefinition> definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+        verify(transactionManager).getTransaction(definition.capture());
+        assertThat(definition.getValue().getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     private void arrangeCurrentIdz(final String idzId) {
@@ -215,6 +220,18 @@ class ScimUserEndpointsAliasTests {
         }
 
         @Test
+        void shouldCreateUserAndAliasInReadCommittedTransaction() {
+            final ScimUser user = buildScimUser(UAA, origin);
+            user.setAliasZid(aliasZid);
+
+            when(scimUserAliasHandler.aliasPropertiesAreValid(user, null)).thenReturn(true);
+
+            scimUserEndpoints.createUser(user, new MockHttpServletRequest(), new MockHttpServletResponse());
+
+            assertTransactionIsReadCommitted();
+        }
+
+        @Test
         void shouldThrowScimException_WhenAliasCreationFailed() {
             final ScimUser user = buildScimUser(UAA, origin);
             user.setAliasZid(aliasZid);
@@ -274,9 +291,8 @@ class ScimUserEndpointsAliasTests {
         void shouldThrow_IfAliasIsLocked() {
             when(scimUserAliasHandler.aliasPropertiesAreValid(originalUser, existingOriginalUser))
                     .thenReturn(true);
-            when(transactionTemplate.execute(any())).then(_ -> {
-                throw new OptimisticLockingFailureException("The alias is locked.");
-            });
+            when(scimUserProvisioning.update(originalUser.getId(), originalUser, currentZoneId))
+                    .thenThrow(new OptimisticLockingFailureException("The alias is locked."));
 
             assertThatThrownBy(() ->
                     scimUserEndpoints.updateUser(
@@ -318,6 +334,27 @@ class ScimUserEndpointsAliasTests {
                     null
             );
             assertScimUsersAreEqual(result, originalUser);
+        }
+
+        @Test
+        void shouldUpdateUserAndAliasInReadCommittedTransaction() {
+            when(scimUserAliasHandler.aliasPropertiesAreValid(originalUser, existingOriginalUser))
+                    .thenReturn(true);
+            when(scimUserProvisioning.update(originalUser.getId(), originalUser, currentZoneId))
+                    .thenReturn(originalUser);
+            when(scimUserAliasHandler.ensureConsistencyOfAliasEntity(originalUser, existingOriginalUser))
+                    .thenReturn(originalUser);
+
+            scimUserEndpoints.updateUser(
+                    originalUser,
+                    originalUser.getId(),
+                    "*",
+                    new MockHttpServletRequest(),
+                    new MockHttpServletResponse(),
+                    null
+            );
+
+            assertTransactionIsReadCommitted();
         }
 
         @Test
