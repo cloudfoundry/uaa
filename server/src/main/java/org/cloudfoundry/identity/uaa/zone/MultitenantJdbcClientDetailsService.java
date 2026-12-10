@@ -141,6 +141,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
             <=> cast(convert(? using utf8mb4) as binary)""";
 
     private static final int MAX_CLIENT_JWT_DELETE_ATTEMPTS = 5;
+    private static final int AUTO_APPROVE_COLUMN_LENGTH = 1024;
 
     static final String DEFAULT_DELETE_STATEMENT =
             "delete from oauth_client_details where client_id = ? and identity_zone_id = ?";
@@ -257,7 +258,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private Object[] getClientRowFieldValues(ClientDetails clientDetails, String zoneId) {
 
         Map<String, Object> additionalInformation = new HashMap<>(clientDetails.getAdditionalInformation());
-        Object legacyAutoApprove = additionalInformation.remove(ClientConstants.AUTO_APPROVE);
+        String autoApprove = storeAutoApproveScopes(clientDetails, additionalInformation);
         additionalInformation.remove("resource_ids");
         Collection<String> requiredGroups = (Collection<String>) additionalInformation.remove(REQUIRED_USER_GROUPS);
 
@@ -279,7 +280,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
                 clientDetails.getAccessTokenValiditySeconds(),
                 clientDetails.getRefreshTokenValiditySeconds(),
                 json,
-                getAutoApproveScopes(clientDetails, legacyAutoApprove),
+                autoApprove,
                 new Timestamp(System.currentTimeMillis()),
                 collectionToString(requiredGroups),
                 clientDetails.getClientId(),
@@ -295,7 +296,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
         }
     }
 
-    private String getAutoApproveScopes(ClientDetails clientDetails, Object legacyAutoApprove) {
+    private String storeAutoApproveScopes(ClientDetails clientDetails, Map<String, Object> additionalInformation) {
+        Object legacyAutoApprove = additionalInformation.remove(ClientConstants.AUTO_APPROVE);
         if (clientDetails.isAutoApprove("true")) {
             return "true"; // all scopes autoapproved
         }
@@ -305,8 +307,28 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
                 scopes.add(scope);
             }
         }
+        String typedScopes = collectionToCommaDelimitedString(scopes);
+        boolean typedScopesFit = canStoreApprovalScopes(typedScopes, scopes);
         mergeLegacyAutoApprove(scopes, legacyAutoApprove);
-        return scopes.contains("true") ? "true" : collectionToCommaDelimitedString(scopes);
+        if (scopes.contains("true")) {
+            return "true";
+        }
+        String serialized = collectionToCommaDelimitedString(scopes);
+        if (canStoreApprovalScopes(serialized, scopes)) {
+            return serialized;
+        }
+        // Preserve an existing split when merging into either column alone could exceed its capacity.
+        if (legacyAutoApprove != null && typedScopesFit) {
+            additionalInformation.put(ClientConstants.AUTO_APPROVE, legacyAutoApprove);
+            return typedScopes;
+        }
+        additionalInformation.put(ClientConstants.AUTO_APPROVE, scopes);
+        return "";
+    }
+
+    private static boolean canStoreApprovalScopes(String serialized, Set<String> scopes) {
+        // The dedicated column is VARCHAR(1024) and cannot escape commas in scope names.
+        return serialized.length() <= AUTO_APPROVE_COLUMN_LENGTH && commaDelimitedListToSet(serialized).equals(scopes);
     }
 
     private static void mergeLegacyAutoApprove(Set<String> scopes, Object legacyAutoApprove) {
