@@ -288,6 +288,8 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
                     }
                     return null;
                 });
+                // Lock both zone rows in ascending id order so that mirrored alias creates
+                // (A with alias in B, and B with alias in A) cannot deadlock each other.
                 if (lockAliasZone && aliasZoneId.compareTo(zoneId) < 0) {
                     lockZoneForUserLimit(aliasZoneId);
                 }
