@@ -13,6 +13,7 @@
  */
 package org.cloudfoundry.identity.uaa.provider;
 
+import java.util.Comparator;
 import java.util.List;
 
 public interface IdentityProviderProvisioning {
@@ -30,6 +31,15 @@ public interface IdentityProviderProvisioning {
     List<IdentityProvider> retrieveActiveByTypes(String zoneId, String... types);
 
     List<IdentityProvider> retrieveAll(boolean activeOnly, String zoneId);
+
+    default List<IdentityProvider> retrievePage(boolean activeOnly, String zoneId, int offset, int count) {
+        return retrieveAll(activeOnly, zoneId).stream()
+                .sorted(Comparator.comparing((IdentityProvider provider) -> provider.getOriginKey())
+                        .thenComparing(IdentityProvider::getId))
+                .skip(offset)
+                .limit(count)
+                .toList();
+    }
 
     IdentityProvider retrieveByOrigin(String origin, String zoneId);
 

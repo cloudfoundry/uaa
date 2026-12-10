@@ -303,13 +303,26 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
             @RequestParam(value = "active_only", required = false) String activeOnly,
             @RequestParam(required = false, defaultValue = "false") boolean rawConfig,
-            @RequestParam(required = false, defaultValue = "") String originKey) {
+            @RequestParam(required = false, defaultValue = "") String originKey,
+            @RequestParam(required = false) Integer startIndex,
+            @RequestParam(required = false) Integer count) {
+        boolean paged = startIndex != null || count != null;
+        int first = startIndex == null ? 1 : startIndex;
+        int size = count == null ? 100 : count;
+        boolean byOrigin = UaaStringUtils.isNotEmpty(originKey);
+        if (paged && (byOrigin || first < 1 || size < 1 || size > 500)) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
         boolean retrieveActiveOnly = Boolean.parseBoolean(activeOnly);
         List<IdentityProvider> identityProviderList;
-        if (UaaStringUtils.isNotEmpty(originKey)) {
-            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, identityZoneManager.getCurrentIdentityZoneId()));
+        if (byOrigin) {
+            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, zoneId));
+        } else if (paged) {
+            identityProviderList = identityProviderProvisioning.retrievePage(retrieveActiveOnly, zoneId, first - 1, size);
         } else {
-            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, identityZoneManager.getCurrentIdentityZoneId());
+            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, zoneId);
         }
         for (IdentityProvider<?> idp : identityProviderList) {
             idp.setSerializeConfigRaw(rawConfig);

@@ -56,6 +56,7 @@ import static org.springframework.restdocs.request.RequestDocumentation.pathPara
 import static org.springframework.restdocs.request.RequestDocumentation.queryParameters;
 import static org.springframework.restdocs.snippet.Attributes.key;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -159,6 +160,14 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
     private static final FieldDescriptor ADDITIONAL_CONFIGURATION = fieldWithPath("config.additionalConfiguration").optional(null).type(OBJECT).description("(Unused.)");
     private static final SnippetUtils.ConstrainableField VERSION = (SnippetUtils.ConstrainableField) fieldWithPath("version").type(NUMBER).description(VERSION_DESC);
     private static final Snippet commonRequestParams = queryParameters(parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("<small><mark>UAA 3.4.0</mark></small> Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."));
+
+    private static final Snippet listRequestParams = queryParameters(
+                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."),
+                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all."),
+                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin. Combining this with either pagination parameter returns HTTP 400."),
+                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Supplying either pagination parameter enables paging in origin-key and ID order. Values below 1 or non-integers return HTTP 400."),
+                parameterWithName("count").optional("100").type(NUMBER).description("Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.")
+        );
 
     private String adminToken;
     private IdentityProviderProvisioning identityProviderProvisioning;
@@ -972,7 +981,7 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                                 headerWithName("X-Identity-Zone-Id").description("May include this header to administer another zone if using `zones.<zoneId>.admin` or `zones.<zone id>.idps.read` or `uaa.admin` scope against the default UAA zone.").optional(),
                                 IDENTITY_ZONE_SUBDOMAIN_HEADER
                         ),
-                        commonRequestParams,
+                        listRequestParams,
                         responseFields));
     }
 
@@ -1009,12 +1018,39 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                                 headerWithName("X-Identity-Zone-Id").description("May include this header to administer another zone if using `zones.<zoneId>.admin` or `zones.<zone id>.idps.read` or `uaa.admin` scope against the default UAA zone.").optional(),
                                 IDENTITY_ZONE_SUBDOMAIN_HEADER
                         ),
-                        queryParameters(
-                                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."),
-                                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all."),
-                                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin.")
-                        ),
+                        listRequestParams,
                         responseFields));
+    }
+
+    @Test
+    void getIdentityProvidersWithPagination() throws Exception {
+        mockMvc.perform(get("/identity-providers")
+                        .param("startIndex", "1")
+                        .param("count", "1")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andDo(document("{ClassName}/{methodName}", preprocessResponse(prettyPrint())));
+    }
+
+    @Test
+    void getIdentityProvidersWithInvalidPagination() throws Exception {
+        mockMvc.perform(get("/identity-providers")
+                        .param("count", "501")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest())
+                .andDo(document("{ClassName}/{methodName}"));
+
+        mockMvc.perform(get("/identity-providers")
+                        .param("startIndex", "0")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/identity-providers")
+                        .param("originKey", "uaa")
+                        .param("startIndex", "1")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
