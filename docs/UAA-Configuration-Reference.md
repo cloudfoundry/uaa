@@ -3266,7 +3266,7 @@ ratelimit:
 **Source:** [`UaaProperties.Cbom`](../server/src/main/java/org/cloudfoundry/identity/uaa/UaaProperties.java)
 **Type:** `boolean`
 
-When `true`, `GET /cbom` returns a Cryptography Bill of Materials (CycloneDX 1.6, ECMA-424) for this UAA.
+When `true`, `GET /cbom` returns a Cryptography Bill of Materials (CycloneDX 1.7, ECMA-424) for this UAA.
 It includes metadata about token signing keys, SAML keys and certificates, inline client JWT verification
 keys, and the algorithms they use. Send a default-zone `uaa.admin` bearer token in the `Authorization` header.
 UAA audits each successful read. See

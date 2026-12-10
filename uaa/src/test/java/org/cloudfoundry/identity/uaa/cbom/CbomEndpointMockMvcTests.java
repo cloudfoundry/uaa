@@ -1,6 +1,10 @@
 package org.cloudfoundry.identity.uaa.cbom;
 
 import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
 import org.cloudfoundry.identity.uaa.audit.AuditEventType;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
@@ -11,15 +15,20 @@ import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.TokenPolicy;
+import org.cyclonedx.Version;
+import org.cyclonedx.parsers.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.context.support.GenericWebApplicationContext;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -68,8 +77,12 @@ class CbomEndpointMockMvcTests {
                 .andExpect(content().contentType(CbomEndpoint.CYCLONEDX_JSON_VALUE))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andExpect(jsonPath("$.bomFormat").value("CycloneDX"))
-                .andExpect(jsonPath("$.specVersion").value("1.6"))
+                .andExpect(jsonPath("$.specVersion").value("1.7"))
                 .andReturn().getResponse().getContentAsString();
+
+        assertThat(new JsonParser().validate(body, Version.VERSION_17))
+                .as("CycloneDX 1.7 schema validation errors")
+                .isEmpty();
 
         Map<String, Object> bom = JsonUtils.readValueAsMap(body);
         assertThat(refs(bom)).contains(
@@ -104,7 +117,10 @@ class CbomEndpointMockMvcTests {
         String clientId = "client_with_jwks_trust";
         UaaClientDetails client = new UaaClientDetails(clientId, null, "uaa.none", "client_credentials", "uaa.none");
         client.setClientSecret(generator.generate());
-        client.setClientJwtConfig(JsonUtils.writeValueAsString(Map.of("jwks", JsonUtils.readValueAsMap(jwks))));
+        var clientKeys = new ArrayList<>(JWKSet.parse(jwks).getKeys());
+        clientKeys.add(new ECKeyGenerator(Curve.P_384)
+                .algorithm(JWSAlgorithm.ES384).keyID("p384").generate().toPublicJWK());
+        client.setClientJwtConfig(JsonUtils.writeValueAsString(Map.of("jwks", new JWKSet(clientKeys).toJSONObject())));
         String registrationToken = MockMvcUtils.getClientCredentialsOAuthAccessToken(
                 mockMvc, "admin", "adminsecret", "uaa.admin,clients.admin", null);
         mockMvc.perform(post("/oauth/clients")
@@ -117,13 +133,18 @@ class CbomEndpointMockMvcTests {
         String body = mockMvc.perform(get("/cbom").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 
+        assertThat(new JsonParser().validate(body, Version.VERSION_17))
+                .as("CycloneDX 1.7 schema validation errors")
+                .isEmpty();
+
         String path = "/client/" + clientId + "/jwt-verification-key/";
         List<String> references = refs(JsonUtils.readValueAsMap(body));
         assertThat(references)
                 .contains("zone/" + zoneId + "/token-key/tenant-signer")
                 .anyMatch(ref -> ref.startsWith("zone/uaa" + path))
-                .anyMatch(ref -> ref.startsWith("zone/" + zoneId + path));
-        String tenantKeyRef = references.stream().filter(ref -> ref.startsWith("zone/" + zoneId + path))
+                .anyMatch(ref -> ref.startsWith("zone/" + zoneId + path) && ref.endsWith("/p384"));
+        String tenantKeyRef = references.stream()
+                .filter(ref -> ref.startsWith("zone/" + zoneId + path) && ref.endsWith("/key-id-1"))
                 .findFirst().orElseThrow();
         List<String> usageRefs = JsonPath.read(body,
                 ("$.components[?(@['bom-ref'] == '%s')].properties[?(@.name == 'uaa:usage-algorithm-ref')].value")
@@ -132,6 +153,30 @@ class CbomEndpointMockMvcTests {
         List<List<String>> algorithmFunctions = JsonPath.read(body,
                 "$.components[?(@['bom-ref'] == 'crypto/algorithm/RS256-2048')].cryptoProperties.algorithmProperties.cryptoFunctions");
         assertThat(algorithmFunctions).containsExactly(List.of("sign", "verify"));
+        List<String> curves = JsonPath.read(body,
+                "$.components[?(@['bom-ref'] == 'crypto/algorithm/ES384-384')].cryptoProperties.algorithmProperties.ellipticCurve");
+        assertThat(curves).containsExactly("nist/P-384");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application/vnd.cyclonedx+json", "application/vnd.cyclonedx+json;version=1.7"})
+    void cyclonedxJsonCanBeRequested(String accept) throws Exception {
+        mockMvc.perform(get("/cbom")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .accept(accept))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(CbomEndpoint.CYCLONEDX_JSON_VALUE))
+                .andExpect(jsonPath("$.specVersion").value("1.7"));
+    }
+
+    @Test
+    void unsupportedCyclonedxVersionIsRejected() throws Exception {
+        mockMvc.perform(get("/cbom")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .accept("application/vnd.cyclonedx+json;version=1.6"))
+                .andExpect(status().isNotAcceptable());
+
+        assertThat(readEvents.getEventCount()).isZero();
     }
 
     @Test

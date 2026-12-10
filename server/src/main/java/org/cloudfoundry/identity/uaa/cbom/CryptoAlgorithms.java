@@ -11,7 +11,7 @@ import java.util.Map;
 import static java.util.Map.entry;
 
 /**
- * Builds the CycloneDX 1.6 {@code cryptoProperties} of each algorithm UAA can use.
+ * Builds the CycloneDX 1.7 {@code cryptoProperties} of each algorithm UAA can use.
  *
  * <p>Security levels are only filled in where they follow from a standard: NIST SP 800-57 Part 1 for RSA and EC
  * key sizes, and {@code nistQuantumSecurityLevel} 0 for RSA and EC, which a large quantum computer breaks. Where
@@ -79,8 +79,13 @@ final class CryptoAlgorithms {
         Jws jws = JWS.get(alg);
         Map<String, Object> props = algorithmProperties(jws == null ? "unknown" : primitiveOf(jws.family()));
         props.put("parameterSetIdentifier", Integer.toString(key.size()));
-        if (key.curve() != null) {
-            props.put("curve", key.curve());
+        String ellipticCurve = switch (key.curve()) {
+            case "nist/P-256", "nist/P-384", "nist/P-521" -> key.curve();
+            case "secp256k1" -> "secg/secp256k1";
+            case null, default -> null;
+        };
+        if (ellipticCurve != null) {
+            props.put("ellipticCurve", ellipticCurve);
         }
         props.put("cryptoFunctions", functions);
         if (alg.startsWith("RS")) {

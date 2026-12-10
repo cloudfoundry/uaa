@@ -131,7 +131,7 @@ class CbomGeneratorTest {
 
         assertThat(bom)
                 .containsEntry("bomFormat", "CycloneDX")
-                .containsEntry("specVersion", "1.6")
+                .containsEntry("specVersion", "1.7")
                 .containsEntry("version", 1);
         assertThat((String) bom.get("serialNumber")).startsWith("urn:uuid:");
         Map<String, Object> metadata = map(bom.get("metadata"));
@@ -206,7 +206,7 @@ class CbomGeneratorTest {
                     Map.of("name", "uaa:zone-id", "value", "other-zone-id"),
                     Map.of("name", "uaa:zone-subdomain", "value", "other"));
             assertThat(map(map(component("crypto/algorithm/ES384-384").get("cryptoProperties")).get("algorithmProperties")))
-                    .containsEntry("curve", "nist/P-384")
+                    .containsEntry("ellipticCurve", "nist/P-384")
                     .containsEntry("classicalSecurityLevel", 192)
                     .containsEntry("nistQuantumSecurityLevel", 0);
         }
@@ -258,13 +258,16 @@ class CbomGeneratorTest {
         void signingCertificateIsListed() {
             Map<String, Object> certificate = component("zone/uaa/token-key/rsa-key/certificate");
 
+            String publicKeyRef = "zone/uaa/token-key/rsa-key/certificate/public-key";
             Map<String, Object> props = map(map(certificate.get("cryptoProperties")).get("certificateProperties"));
             assertThat(props)
                     .containsEntry("subjectName", "CN=token-signer")
-                    .containsEntry("subjectPublicKeyRef", "zone/uaa/token-key/rsa-key/certificate/public-key")
-                    .containsEntry("signatureAlgorithmRef", "crypto/algorithm/x509-sha256withrsa")
-                    .containsEntry("certificateFormat", "X.509");
-            assertThat(material(component((String) props.get("subjectPublicKeyRef"))))
+                    .containsEntry("relatedCryptographicAssets", List.of(
+                            Map.of("type", "algorithm", "ref", "crypto/algorithm/x509-sha256withrsa"),
+                            Map.of("type", "publicKey", "ref", publicKeyRef)))
+                    .containsEntry("certificateFormat", "X.509")
+                    .doesNotContainKeys("signatureAlgorithmRef", "subjectPublicKeyRef");
+            assertThat(material(component(publicKeyRef)))
                     .containsEntry("type", "public-key").containsEntry("size", 2048);
         }
 
@@ -332,8 +335,9 @@ class CbomGeneratorTest {
                     .contains(Map.of("name", "uaa:usage", "value", "saml-verification"));
             Map<String, Object> certificateProperties = map(map(certificate.get("cryptoProperties"))
                     .get("certificateProperties"));
-            assertThat(certificateProperties).containsEntry("subjectPublicKeyRef", keyRef + "/certificate/public-key");
-            Map<String, Object> publicKey = component(bom, (String) certificateProperties.get("subjectPublicKeyRef"));
+            String publicKeyRef = keyRef + "/certificate/public-key";
+            assertThat(certificateAssets(certificateProperties)).contains(Map.of("type", "publicKey", "ref", publicKeyRef));
+            Map<String, Object> publicKey = component(bom, publicKeyRef);
             assertThat(material(publicKey)).containsEntry("type", "public-key").containsEntry("size", 3072)
                     .doesNotContainKeys("state", "algorithmRef");
             assertThat(properties(publicKey))
@@ -367,10 +371,10 @@ class CbomGeneratorTest {
                     "value", "crypto/algorithm/saml-rsa-sha-256"));
             Map<String, Object> certificate = map(map(component("zone/other-zone-id/saml-key/zone-saml/certificate")
                     .get("cryptoProperties")).get("certificateProperties"));
-            assertThat(certificate)
-                    .containsEntry("notValidAfter", samlCert.getNotAfter().toInstant().toString())
-                    .containsEntry("subjectPublicKeyRef", "zone/other-zone-id/saml-key/zone-saml/certificate/public-key");
-            assertThat(material(component((String) certificate.get("subjectPublicKeyRef"))))
+            String publicKeyRef = "zone/other-zone-id/saml-key/zone-saml/certificate/public-key";
+            assertThat(certificate).containsEntry("notValidAfter", samlCert.getNotAfter().toInstant().toString());
+            assertThat(certificateAssets(certificate)).contains(Map.of("type", "publicKey", "ref", publicKeyRef));
+            assertThat(material(component(publicKeyRef)))
                     .containsEntry("type", "public-key").containsEntry("size", 3072);
         }
 
@@ -550,6 +554,16 @@ class CbomGeneratorTest {
                 .containsEntry("bom-ref", "crypto/algorithm/ES384-384");
     }
 
+    @Test
+    void reportsSecp256k1UsingItsCycloneDxRegistryName() {
+        KeyFacts secp256k1 = new KeyFacts(KeyFacts.EC, 256, "secp256k1");
+        Map<String, Object> algorithm = CryptoAlgorithms.jwsVerificationAlgorithm("ES256K", secp256k1);
+
+        assertThat(map(map(algorithm.get("cryptoProperties")).get("algorithmProperties")))
+                .containsEntry("ellipticCurve", "secg/secp256k1")
+                .doesNotContainKey("curve");
+    }
+
     @ParameterizedTest
     @CsvSource({"1024, 80", "2048, 112", "3072, 128", "4096, 128", "7680, 192", "15360, 256", "512, 0"})
     void rsaSecurityLevelFollowsNistSp80057(int modulusBits, int level) {
@@ -587,6 +601,11 @@ class CbomGeneratorTest {
 
     private static Map<String, Object> material(Map<String, Object> component) {
         return map(map(component.get("cryptoProperties")).get("relatedCryptoMaterialProperties"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, String>> certificateAssets(Map<String, Object> certificateProperties) {
+        return (List<Map<String, String>>) certificateProperties.get("relatedCryptographicAssets");
     }
 
     @SuppressWarnings("unchecked")

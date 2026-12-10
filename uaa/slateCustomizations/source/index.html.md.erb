@@ -3103,7 +3103,7 @@ _Response Fields_
 
 ## Cryptography Bill of Materials
 
-`GET /cbom` returns a CycloneDX 1.6 JSON inventory for the UAA. Enable the endpoint with
+`GET /cbom` returns a CycloneDX 1.7 JSON inventory for the UAA. Enable the endpoint with
 `uaa.cbom.enabled: true`. It is disabled by default.
 
 Send a bearer token issued by the default identity zone with the `uaa.admin` scope in the
@@ -3129,8 +3129,8 @@ Each successful read produces a `CryptoInventoryRead` audit event.
 Cryptographic components carry `cryptoProperties` describing an algorithm, certificate, or key metadata.
 Key properties such as `uaa:usage` and `uaa:zone-id` identify where UAA uses a key.
 Follow `uaa:usage-algorithm-ref` to the algorithm component's `bom-ref` when the usage algorithm is known.
-Certificate fields `signatureAlgorithmRef` and `subjectPublicKeyRef` identify the recorded certificate
-signature algorithm and subject public key. The CBOM reports metadata and excludes raw key values.
+A certificate's `relatedCryptographicAssets` links to its signature algorithm and subject public key.
+The CBOM reports metadata and excludes raw key values.
 
 ### Error Responses
 
@@ -3139,6 +3139,7 @@ signature algorithm and subject public key. The CBOM reports metadata and exclud
 | `401 Unauthorized` | A valid bearer token for the request's zone is missing. |
 | `403 Forbidden` | The token lacks the required default-zone authority. |
 | `404 Not Found` | An authorized request reaches the endpoint while disabled or after a switch to another zone. |
+| `406 Not Acceptable` | The request accepts only an unsupported CycloneDX version. |
 
 <%= render('CbomEndpointDocs/unauthorized/http-response.md') %>
 <%= render('CbomEndpointDocs/forbidden/http-response.md') %>

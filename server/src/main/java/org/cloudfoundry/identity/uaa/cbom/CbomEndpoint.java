@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code GET /cbom}: the Cryptography Bill of Materials of this UAA, in CycloneDX 1.6 JSON.
+ * {@code GET /cbom}: the Cryptography Bill of Materials of this UAA, in CycloneDX 1.7 JSON.
  *
  * <p>For platform operators only. It is off unless {@code uaa.cbom.enabled} is true, answers only in the default
  * zone, and needs a {@code uaa.admin} token issued by the default zone ({@link CbomSecurityConfiguration}). Anywhere
@@ -28,7 +28,7 @@ import java.util.Map;
 public class CbomEndpoint {
 
     public static final String PATH = "/cbom";
-    public static final String CYCLONEDX_JSON_VALUE = "application/vnd.cyclonedx+json";
+    public static final String CYCLONEDX_JSON_VALUE = "application/vnd.cyclonedx+json;version=" + CbomGenerator.SPEC_VERSION;
 
     private final CbomGenerator generator;
     private final UaaProperties.Cbom properties;

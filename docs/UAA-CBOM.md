@@ -1,7 +1,7 @@
 # UAA Cryptography Bill of Materials (CBOM)
 
 UAA can describe its configured cryptography as a Cryptography Bill of Materials (CBOM), in
-[CycloneDX 1.6](https://cyclonedx.org/capabilities/cbom/) JSON
+[CycloneDX 1.7](https://cyclonedx.org/capabilities/cbom/) JSON
 ([ECMA-424](https://ecma-international.org/publications-and-standards/standards/ecma-424/)). Operators can use it to
 see which algorithms and key sizes are in use across all identity zones, for example to plan the move to
 post-quantum signatures.
@@ -26,7 +26,9 @@ uaa get-client-credentials-token admin -s "$ADMIN_SECRET"
 uaa curl /cbom -H 'Accept: application/json'
 ```
 
-The response is `application/vnd.cyclonedx+json` (or `application/json` if asked for) with `Cache-Control: no-store`.
+The default response is `application/vnd.cyclonedx+json;version=1.7`. You can also request `application/json`.
+UAA returns `406 Not Acceptable` if you request only an unsupported CycloneDX version. Successful responses
+include `Cache-Control: no-store`.
 
 ## Who can read it
 
@@ -81,10 +83,11 @@ Their `nistQuantumSecurityLevel` is `0`, meaning they meet none of the NIST post
 ## How to read it
 
 Filter keys by `uaa:usage` and `uaa:zone-id` to find active token signing keys, client keys pinned to a particular
-signing algorithm, or SAML certificates nearing expiry. Follow `uaa:usage-algorithm-ref`,
-`signatureAlgorithmRef`, and `subjectPublicKeyRef` to the matching `bom-ref`. CycloneDX reserves `algorithmRef`
-for key generation. These relationships work independently
-of component order. The default zone and the UAA-wide SAML configuration can describe the same configured credential.
+signing algorithm, or SAML certificates nearing expiry. Follow `uaa:usage-algorithm-ref`
+and each `ref` in a certificate's `relatedCryptographicAssets` to the matching `bom-ref`.
+The certificate links identify its signature algorithm and subject public key. CycloneDX reserves `algorithmRef`
+for key generation. References work independently of component order.
+The default zone and the UAA-wide SAML configuration can describe the same configured credential.
 For client JWT keys without a usage algorithm reference, `uaa:jws-algorithm-status` tells you whether the JWK leaves the
 algorithm unpinned or declares one the CBOM could not map to that key.
 

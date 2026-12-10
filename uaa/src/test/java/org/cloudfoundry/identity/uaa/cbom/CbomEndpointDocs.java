@@ -39,13 +39,13 @@ class CbomEndpointDocs extends EndpointDocs {
         Snippet request = requestHeaders(
                 headerWithName(AUTHORIZATION).description("Default-zone bearer token with the `uaa.admin` scope"),
                 headerWithName(ACCEPT).optional()
-                        .description("`application/vnd.cyclonedx+json` (default) or `application/json`"));
+                        .description("`application/vnd.cyclonedx+json` with optional `version=1.7`, or `application/json`"));
         Snippet response = responseHeaders(
                 headerWithName(CACHE_CONTROL).description("`no-store`"),
                 headerWithName(CONTENT_TYPE).description("The selected JSON media type"));
         Snippet fields = responseFields(
                 fieldWithPath("bomFormat").type(STRING).description("`CycloneDX`"),
-                fieldWithPath("specVersion").type(STRING).description("CycloneDX specification version (`1.6`)"),
+                fieldWithPath("specVersion").type(STRING).description("CycloneDX specification version (`1.7`)"),
                 fieldWithPath("serialNumber").type(STRING).description("UUID URN identifying this generated inventory"),
                 fieldWithPath("version").type(NUMBER).description("CycloneDX document version"),
                 subsectionWithPath("metadata").type(OBJECT)

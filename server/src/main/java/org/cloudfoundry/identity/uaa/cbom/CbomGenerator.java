@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Builds a Cryptography Bill of Materials (CBOM) for this running UAA, in CycloneDX 1.6 JSON (ECMA-424): the
+ * Builds a Cryptography Bill of Materials (CBOM) for this running UAA, in CycloneDX 1.7 JSON (ECMA-424): the
  * algorithms, keys and certificates in use, across every identity zone.
  *
  * <p>The CBOM describes keys but never contains them: no private key, HMAC secret, passphrase or public key value is
@@ -65,7 +65,7 @@ import java.util.stream.Collectors;
 @Component
 public class CbomGenerator {
 
-    static final String SPEC_VERSION = "1.6";
+    static final String SPEC_VERSION = "1.7";
     static final String ZONE_ID = "uaa:zone-id";
     static final String USAGE_ALGORITHM_REF = "uaa:usage-algorithm-ref";
     private static final String SAML_VERIFICATION = "saml-verification";
@@ -429,8 +429,10 @@ public class CbomGenerator {
         certificateProperties.put("issuerName", x509.getIssuerX500Principal().getName());
         certificateProperties.put("notValidBefore", x509.getNotBefore().toInstant().toString());
         certificateProperties.put("notValidAfter", x509.getNotAfter().toInstant().toString());
-        certificateProperties.put("signatureAlgorithmRef", signatureAlgorithm.get("bom-ref"));
-        certificateProperties.put("subjectPublicKeyRef", publicKeyRef);
+        certificateProperties.put("relatedCryptographicAssets", List.of(
+                Map.of("type", "algorithm", "ref", signatureAlgorithm.get("bom-ref")),
+                Map.of("type", "publicKey", "ref", publicKeyRef)
+        ));
         certificateProperties.put("certificateFormat", "X.509");
 
         Map<String, Object> crypto = new LinkedHashMap<>();
