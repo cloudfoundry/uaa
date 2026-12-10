@@ -82,7 +82,7 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     protected static Logger logger = LoggerFactory.getLogger(IdentityProviderEndpoints.class);
 
     private final boolean aliasEntitiesEnabled;
-    private final IdentityProviderProvisioning identityProviderProvisioning;
+    private final JdbcIdentityProviderProvisioning identityProviderProvisioning;
     private final ScimGroupExternalMembershipManager scimGroupExternalMembershipManager;
     private final ScimGroupProvisioning scimGroupProvisioning;
     private final NoOpLdapLoginAuthenticationManager noOpManager = new NoOpLdapLoginAuthenticationManager();
@@ -100,7 +100,7 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     }
 
     public IdentityProviderEndpoints(
-            final @Qualifier("identityProviderProvisioning") IdentityProviderProvisioning identityProviderProvisioning,
+            final @Qualifier("identityProviderProvisioning") JdbcIdentityProviderProvisioning identityProviderProvisioning,
             final @Qualifier("externalGroupMembershipManager") ScimGroupExternalMembershipManager scimGroupExternalMembershipManager,
             final @Qualifier("scimGroupProvisioning") ScimGroupProvisioning scimGroupProvisioning,
             final @Qualifier("metaDataProviders") SamlIdentityProviderConfigurator samlConfigurator,
@@ -295,13 +295,26 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
             @RequestParam(value = "active_only", required = false) String activeOnly,
             @RequestParam(required = false, defaultValue = "false") boolean rawConfig,
-            @RequestParam(required = false, defaultValue = "") String originKey) {
+            @RequestParam(required = false, defaultValue = "") String originKey,
+            @RequestParam(required = false) Integer startIndex,
+            @RequestParam(required = false) Integer count) {
+        boolean paged = startIndex != null || count != null;
+        int first = startIndex == null ? 1 : startIndex;
+        int size = count == null ? 100 : count;
+        boolean byOrigin = UaaStringUtils.isNotEmpty(originKey);
+        if (paged && (byOrigin || first < 1 || size < 1 || size > 500)) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
         boolean retrieveActiveOnly = Boolean.parseBoolean(activeOnly);
         List<IdentityProvider> identityProviderList;
-        if (UaaStringUtils.isNotEmpty(originKey)) {
-            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, identityZoneManager.getCurrentIdentityZoneId()));
+        if (byOrigin) {
+            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, zoneId));
+        } else if (paged) {
+            identityProviderList = identityProviderProvisioning.retrievePage(retrieveActiveOnly, zoneId, first - 1, size);
         } else {
-            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, identityZoneManager.getCurrentIdentityZoneId());
+            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, zoneId);
         }
         for (IdentityProvider<?> idp : identityProviderList) {
             idp.setSerializeConfigRaw(rawConfig);

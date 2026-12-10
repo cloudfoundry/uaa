@@ -69,7 +69,7 @@ import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 class IdentityProviderEndpointsTest {
 
     @Mock
-    private IdentityProviderProvisioning mockIdentityProviderProvisioning;
+    private JdbcIdentityProviderProvisioning mockIdentityProviderProvisioning;
 
     @Mock
     private IdentityProviderConfigValidationDelegator mockIdentityProviderConfigValidationDelegator;
@@ -297,7 +297,7 @@ class IdentityProviderEndpointsTest {
     void retrieve_all_providers_redacts_data() {
         when(mockIdentityProviderProvisioning.retrieveAll(anyBoolean(), anyString()))
                 .thenReturn(Arrays.asList(getLdapDefinition(), getExternalOAuthProvider()));
-        ResponseEntity<List<IdentityProvider>> ldapList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "");
+        ResponseEntity<List<IdentityProvider>> ldapList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "", null, null);
         assertThat(ldapList).isNotNull();
         assertThat(ldapList.getBody()).isNotNull();
         assertThat(ldapList.getBody()).hasSize(2);
@@ -318,7 +318,7 @@ class IdentityProviderEndpointsTest {
     void retrieve_by_origin_providers_redacts_data() {
         when(mockIdentityProviderProvisioning.retrieveByOrigin(anyString(), anyString()))
                 .thenReturn(getExternalOAuthProvider());
-        ResponseEntity<List<IdentityProvider>> puppyList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "puppy");
+        ResponseEntity<List<IdentityProvider>> puppyList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "puppy", null, null);
         assertThat(puppyList).isNotNull();
         assertThat(puppyList.getBody()).isNotNull();
         assertThat(puppyList.getBody()).hasSize(1);
@@ -328,6 +328,27 @@ class IdentityProviderEndpointsTest {
         assertThat(oidc.getConfig()).isInstanceOf(AbstractExternalOAuthIdentityProviderDefinition.class);
         assertThat(oidc.getConfig().getRelyingPartySecret()).isNull();
         assertThat(oidc.getConfig().getAuthMethod()).isEqualTo(ClientAuthentication.CLIENT_SECRET_BASIC);
+    }
+
+    @Test
+    void retrievesRequestedProviderPageWithDefaults() {
+        String zoneId = IdentityZone.getUaaZoneId();
+        when(mockIdentityProviderProvisioning.retrievePage(true, zoneId, 7, 100)).thenReturn(List.of());
+
+        var response = identityProviderEndpoints.retrieveIdentityProviders("true", false, "", 8, null);
+
+        assertThat(response.getBody()).isEmpty();
+        verify(mockIdentityProviderProvisioning).retrievePage(true, zoneId, 7, 100);
+    }
+
+    @Test
+    void rejectsInvalidProviderPagination() {
+        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "", 0, 10)
+                .getStatusCode().value()).isEqualTo(400);
+        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "", null, 501)
+                .getStatusCode().value()).isEqualTo(400);
+        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "uaa", null, 10)
+                .getStatusCode().value()).isEqualTo(400);
     }
 
     @Test

@@ -121,6 +121,14 @@ public class JdbcIdentityProviderProvisioning implements IdentityProviderProvisi
         }
     }
 
+    public List<IdentityProvider> retrievePage(boolean activeOnly, String zoneId, int offset, int count) {
+        String pagination = " order by origin_key, id limit ? offset ?";
+        if (activeOnly) {
+            return jdbcTemplate.query(IDENTITY_ACTIVE_PROVIDERS_QUERY + pagination, mapper, zoneId, true, count, offset);
+        }
+        return jdbcTemplate.query(IDENTITY_PROVIDERS_QUERY + pagination, mapper, zoneId, count, offset);
+    }
+
     @Override
     public IdentityProvider retrieveByOrigin(String origin, String zoneId) {
         return jdbcTemplate.queryForObject(IDENTITY_PROVIDER_BY_ORIGIN_QUERY_ACTIVE, mapper, origin, zoneId, true);
