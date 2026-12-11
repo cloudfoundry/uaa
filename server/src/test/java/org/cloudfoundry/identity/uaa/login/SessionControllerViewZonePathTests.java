@@ -1,9 +1,11 @@
 package org.cloudfoundry.identity.uaa.login;
 
 import org.cloudfoundry.identity.uaa.TestClassNullifier;
+import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.extensions.PollutionPreventionExtension;
 import org.cloudfoundry.identity.uaa.util.ZoneRequestPathMode;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
+import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +29,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.cloudfoundry.identity.uaa.extensions.EnabledIfZonePathsEnabled;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -123,7 +127,11 @@ class SessionControllerViewZonePathTests extends TestClassNullifier {
 
         @Bean
         SessionController sessionController() {
-            return new SessionController();
+            // the pages are served for the origin of a registered redirect URI of the client
+            MultitenantClientServices clientDetailsService = mock(MultitenantClientServices.class);
+            when(clientDetailsService.loadClientByClientId(CLIENT_ID)).thenReturn(
+                    new UaaClientDetails(CLIENT_ID, null, "openid", "implicit", "uaa.none", MESSAGE_ORIGIN + "/callback"));
+            return new SessionController(clientDetailsService);
         }
     }
 }
