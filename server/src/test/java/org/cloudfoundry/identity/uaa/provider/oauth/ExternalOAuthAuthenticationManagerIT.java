@@ -222,6 +222,7 @@ class ExternalOAuthAuthenticationManagerIT {
         OidcMetadataFetcher oidcMetadataFetcher = new OidcMetadataFetcher(
                 urlContentCache,
                 trustingRestTemplate,
+                nonTrustingRestTemplate,
                 nonTrustingRestTemplate
         );
         externalOAuthProviderConfigurator = spy(

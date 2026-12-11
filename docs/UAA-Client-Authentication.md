@@ -645,7 +645,7 @@ oauth:
       authorized-grant-types: client_credentials
       id: uaa_trust
       scope: none
-      jwks_uri: http://localhost:8080/uaa/token_keys
+      jwks_uri: https://uaa.example.com/uaa/token_keys
     uaa-trust-keys:
       authorities: scim.zones,uaa.zones.read,uaa.zones.write,uaa.admin,clients.read,clients.write,clients.secret,zones.read,zones.uaa.admin
       authorized-grant-types: client_credentials
@@ -671,6 +671,13 @@ The example configuration above with jwks_uri enables continuous trust to a runn
 Keys retrieved from a jwks_uri, from an identity provider's tokenKeyUrl, or from a federated issuer's discovery
 document are subject to these limits:
 
+* JWKS and OIDC discovery fetches reject private, loopback (including `localhost`), link-local, cloud-metadata,
+  multicast, unspecified, IPv6 unique-local, and carrier-grade NAT addresses. All resolved addresses are checked
+  when connecting, including during background refreshes. Legacy localhost URIs may still be stored but cannot be fetched.
+* Redirects are not followed. These fetches connect directly rather than through JVM-configured HTTP proxies, which
+  could otherwise bypass UAA's target-address checks. Use publicly reachable endpoints or configure inline `jwks`
+  (or an identity provider's `tokenKey`) for keys that cannot be fetched safely.
+* Custom `caCertificates` and `skipSslValidation` affect TLS trust only; neither bypasses the network restrictions.
 * Responses larger than 1 MiB (JWKS and OIDC discovery documents) are rejected and the client authentication fails.
 * A key set retrieved from a client's jwks_uri may contain at most 10 keys, the same limit as for inline jwks.
   A key set retrieved from an identity provider's tokenKeyUrl may contain at most 100 keys. Either document may
@@ -691,8 +698,8 @@ login:
       uaa.proxy:
         type: oidc1.0
         passwordGrantEnabled: true
-        discoveryUrl: http://localhost:8080/uaa/oauth/token/.well-known/openid-configuration
-        issuer: http://localhost:8080/uaa/oauth/token
+        discoveryUrl: https://uaa.example.com/uaa/oauth/token/.well-known/openid-configuration
+        issuer: https://uaa.example.com/uaa/oauth/token
         linkText: Login with another UAA
         relyingPartyId: uaa-trust-uri
         jwtClientAuthentication: true

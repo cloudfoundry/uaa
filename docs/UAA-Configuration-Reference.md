@@ -1213,7 +1213,8 @@ Bootstrap client definitions loaded at startup. Each entry is keyed by client ID
 - `autoapprove` — Auto-approved scopes
 - `allowpublic` — Allow public (no secret) auth
 - `jwks` — Inline JWKS for private_key_jwt auth
-- `jwks_uri` — URI to fetch JWKS
+- `jwks_uri` — URI to fetch JWKS. Fetches require public destination addresses, reject localhost/private networks,
+  do not follow redirects, and connect directly without JVM-configured HTTP proxies. Use inline `jwks` if necessary
 - `jwt_creds` — JSON string of federated private_key_jwt credentials (RFC 7523), each with
   `iss`, either `sub` or `sub_pattern`, and an optional `aud`. See
   [UAA-Client-Authentication.md](UAA-Client-Authentication.md) for subject patterns.
@@ -2290,6 +2291,12 @@ External OAuth 2.0 and OIDC provider definitions. Each provider entry includes:
   calling the provider. Each entry may contain a single certificate or multiple concatenated PEM certificates (e.g. a
   full chain); use multiple entries to supply independent trust anchors, such as during a CA rotation. Ignored if
   `skipSslValidation` is `true`
+
+OIDC discovery (`discoveryUrl`) and JWKS (`tokenKeyUrl`) fetches reject private, loopback, link-local, cloud-metadata,
+multicast, unspecified, IPv6 unique-local, and carrier-grade NAT addresses at connection time. Redirects are disabled,
+and these fetches connect directly without JVM-configured HTTP proxies so that UAA controls destination DNS resolution.
+Neither `caCertificates` nor `skipSslValidation` bypasses these restrictions. Private-network providers must expose
+publicly reachable discovery/JWKS endpoints, or configure endpoints explicitly and use an inline `tokenKey` instead.
 
 [Back to table](#login--branding)
 

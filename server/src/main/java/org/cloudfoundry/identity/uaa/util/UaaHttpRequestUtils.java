@@ -19,11 +19,12 @@ import org.apache.hc.client5.http.ConnectionKeepAliveStrategy;
 import org.apache.hc.client5.http.HttpRequestRetryStrategy;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.impl.DefaultRedirectStrategy;
+import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
 import org.apache.hc.client5.http.impl.NoopUserTokenHandler;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
 import org.apache.hc.client5.http.socket.ConnectionSocketFactory;
 import org.apache.hc.client5.http.socket.PlainConnectionSocketFactory;
 import org.apache.hc.client5.http.ssl.DefaultHostnameVerifier;
@@ -98,39 +99,27 @@ public abstract class UaaHttpRequestUtils {
      * Creates a request factory whose DNS resolver blocks private/loopback/link-local
      * addresses at connection time. Redirects are disabled to prevent SSRF via a
      * redirect to a private IP literal that would bypass DNS-based blocking.
+     * Connections are direct: a proxy could resolve the target itself and bypass the guarded resolver.
      * Use this for outbound fetches to operator-supplied URLs (e.g. jwks_uri).
      */
     public static ClientHttpRequestFactory createSafeRequestFactory(RestTemplateConfig restTemplateConfig) {
+        return createSafeRequestFactory(false, restTemplateConfig.timeout, restTemplateConfig.timeout, restTemplateConfig);
+    }
+
+    public static ClientHttpRequestFactory createSafeRequestFactory(boolean skipSslValidation, int connectTimeout,
+            int readTimeout, RestTemplateConfig restTemplateConfig) {
         HttpClientConfig config = new HttpClientConfig(restTemplateConfig.maxTotal, restTemplateConfig.maxPerRoute,
                 restTemplateConfig.maxKeepAlive, restTemplateConfig.validateAfterInactivity,
-                restTemplateConfig.retryCount, restTemplateConfig.timeout, restTemplateConfig.timeout,
-                restTemplateConfig.timeout);
-        HttpClientBuilder builder = HttpClients.custom()
-                .useSystemProperties()
-                .setUserTokenHandler(NoopUserTokenHandler.INSTANCE)
-                .disableRedirectHandling();
-        PoolingHttpClientConnectionManager cm = PoolingHttpClientConnectionManagerBuilder.create()
-                .setDnsResolver(PrivateNetworkBlockingDnsResolver.INSTANCE)
-                .build();
-        cm.setMaxTotal(config.poolSize());
-        cm.setDefaultMaxPerRoute(config.defaultMaxPerRoute());
-        cm.setValidateAfterInactivity(TimeValue.of(config.validateAfterInactivity(), TimeUnit.MILLISECONDS));
-        cm.setDefaultConnectionConfig(ConnectionConfig.custom()
-                .setConnectTimeout(toTimeout(config.connectTimeoutInMs()))
-                .build());
-        cm.setDefaultSocketConfig(SocketConfig.custom()
-                .setSoTimeout(toTimeout(config.readTimeoutInMs()))
-                .build());
-        builder.setConnectionManager(cm);
-        if (config.maxKeepAlive() <= 0) {
-            builder.setConnectionReuseStrategy((_, _, _) -> false);
-        } else {
-            builder.setKeepAliveStrategy(new UaaConnectionKeepAliveStrategy(config.maxKeepAlive()));
-        }
-        if (config.retryCount() > 0) {
-            builder.setRetryStrategy(new UaaHttpRequestRetryHandler(config.retryCount()));
-        }
-        return createRequestFactory(builder, config.connectionRequestTimeoutInMs());
+                restTemplateConfig.retryCount, connectTimeout, readTimeout, connectTimeout);
+        return createRequestFactory(getClientBuilder(skipSslValidation, config, true), config.connectionRequestTimeoutInMs());
+    }
+
+    public static ClientHttpRequestFactory createSafeRequestFactory(SSLContext sslContext, int connectTimeout,
+            int readTimeout, RestTemplateConfig restTemplateConfig) {
+        HttpClientConfig config = new HttpClientConfig(restTemplateConfig.maxTotal, restTemplateConfig.maxPerRoute,
+                restTemplateConfig.maxKeepAlive, restTemplateConfig.validateAfterInactivity,
+                restTemplateConfig.retryCount, connectTimeout, readTimeout, connectTimeout);
+        return createRequestFactory(getClientBuilder(sslContext, config, true), config.connectionRequestTimeoutInMs());
     }
 
     public static ClientHttpRequestFactory createRequestFactory(boolean skipSslValidation, int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig) {
@@ -150,7 +139,12 @@ public abstract class UaaHttpRequestUtils {
     }
 
     static HttpClientBuilder getClientBuilder(boolean skipSslValidation, HttpClientConfig config) {
-        HttpClientBuilder builder = newClientBuilder();
+        return getClientBuilder(skipSslValidation, config, false);
+    }
+
+    private static HttpClientBuilder getClientBuilder(boolean skipSslValidation, HttpClientConfig config,
+            boolean blockPrivateNetworks) {
+        HttpClientBuilder builder = newClientBuilder(blockPrivateNetworks);
         PoolingHttpClientConnectionManager cm;
         if (skipSslValidation) {
             SSLContext sslContext = getNonValidatingSslContext();
@@ -162,9 +156,13 @@ public abstract class UaaHttpRequestUtils {
                     .register("https", sslSocketFactory)
                     .register("http", PlainConnectionSocketFactory.getSocketFactory())
                     .build();
-            cm = new PoolingHttpClientConnectionManager(socketFactoryRegistry);
+            cm = newConnectionManager(socketFactoryRegistry, blockPrivateNetworks);
         } else {
-            cm = new PoolingHttpClientConnectionManager();
+            cm = blockPrivateNetworks ? newConnectionManager(
+                    RegistryBuilder.<ConnectionSocketFactory>create()
+                            .register("https", SSLConnectionSocketFactory.getSocketFactory())
+                            .register("http", PlainConnectionSocketFactory.getSocketFactory())
+                            .build(), true) : new PoolingHttpClientConnectionManager();
         }
         return configureConnectionManager(builder, cm, config);
     }
@@ -175,7 +173,12 @@ public abstract class UaaHttpRequestUtils {
      * This is a real-validation path (not skip-validation), so hostname verification stays on.
      */
     static HttpClientBuilder getClientBuilder(SSLContext sslContext, HttpClientConfig config) {
-        HttpClientBuilder builder = newClientBuilder();
+        return getClientBuilder(sslContext, config, false);
+    }
+
+    private static HttpClientBuilder getClientBuilder(SSLContext sslContext, HttpClientConfig config,
+            boolean blockPrivateNetworks) {
+        HttpClientBuilder builder = newClientBuilder(blockPrivateNetworks);
         final String[] supportedProtocols = split(System.getProperty("https.protocols"));
         final String[] supportedCipherSuites = split(System.getProperty("https.cipherSuites"));
         SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(sslContext, supportedProtocols, supportedCipherSuites, new DefaultHostnameVerifier());
@@ -183,15 +186,28 @@ public abstract class UaaHttpRequestUtils {
                 .register("https", sslSocketFactory)
                 .register("http", PlainConnectionSocketFactory.getSocketFactory())
                 .build();
-        PoolingHttpClientConnectionManager cm = new PoolingHttpClientConnectionManager(socketFactoryRegistry);
+        PoolingHttpClientConnectionManager cm = newConnectionManager(socketFactoryRegistry, blockPrivateNetworks);
         return configureConnectionManager(builder, cm, config);
     }
 
-    private static HttpClientBuilder newClientBuilder() {
-        return HttpClients.custom()
+    private static PoolingHttpClientConnectionManager newConnectionManager(
+            Registry<ConnectionSocketFactory> socketFactoryRegistry, boolean blockPrivateNetworks) {
+        return blockPrivateNetworks
+                ? new PoolingHttpClientConnectionManager(socketFactoryRegistry, null, null, null, null,
+                        PrivateNetworkBlockingDnsResolver.INSTANCE, null)
+                : new PoolingHttpClientConnectionManager(socketFactoryRegistry);
+    }
+
+    private static HttpClientBuilder newClientBuilder(boolean blockPrivateNetworks) {
+        HttpClientBuilder builder = HttpClients.custom()
                 .useSystemProperties()
                 .setUserTokenHandler(NoopUserTokenHandler.INSTANCE)
                 .setRedirectStrategy(new DefaultRedirectStrategy());
+        if (blockPrivateNetworks) {
+            return builder.disableRedirectHandling()
+                    .setRoutePlanner(new DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE));
+        }
+        return builder;
     }
 
     private static HttpClientBuilder configureConnectionManager(HttpClientBuilder builder, PoolingHttpClientConnectionManager cm, HttpClientConfig config) {
