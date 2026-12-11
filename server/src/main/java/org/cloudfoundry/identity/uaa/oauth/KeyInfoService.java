@@ -26,6 +26,8 @@ import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.cloudfoundry.identity.uaa.util.UaaUrlUtils.addSubdomainToUrl;
 
@@ -75,25 +77,37 @@ public class KeyInfoService {
 
     private String getActiveKeyId() {
         IdentityZoneConfiguration config = IdentityZoneHolder.get().getConfig();
-        if (config == null) {
-            return IdentityZoneHolder.getUaaZone().getConfig().getTokenPolicy().getActiveKeyId();
-        }
-        String activeKeyId = config.getTokenPolicy().getActiveKeyId();
+        return resolveActiveKeyId(config == null ? null : config.getTokenPolicy(),
+                () -> IdentityZoneHolder.getUaaZone().getConfig().getTokenPolicy(),
+                () -> getKeys().keySet());
+    }
 
-        Map<String, KeyInfo> keys;
-        if (!StringUtils.hasText(activeKeyId) && (keys = getKeys()).size() == 1) {
-            activeKeyId = keys.keySet().stream().findAny().get();
+    /**
+     * Resolves the signer ID from the zone policy and the keys available to that zone, including inherited keys.
+     */
+    public static String resolveActiveKeyId(TokenPolicy policy, TokenPolicy defaultPolicy, Set<String> effectiveKeyIds) {
+        return resolveActiveKeyId(policy, () -> defaultPolicy, () -> effectiveKeyIds);
+    }
+
+    private static String resolveActiveKeyId(TokenPolicy policy, Supplier<TokenPolicy> defaultPolicy,
+            Supplier<Set<String>> effectiveKeyIds) {
+        if (policy == null) {
+            return Optional.ofNullable(defaultPolicy.get()).map(TokenPolicy::getActiveKeyId).orElse(null);
+        }
+
+        String activeKeyId = policy.getActiveKeyId();
+        if (!StringUtils.hasText(activeKeyId)) {
+            Set<String> keyIds = effectiveKeyIds.get();
+            if (keyIds.size() == 1) {
+                activeKeyId = keyIds.iterator().next();
+            }
         }
 
         if (!StringUtils.hasText(activeKeyId)) {
-            activeKeyId = IdentityZoneHolder.getUaaZone().getConfig().getTokenPolicy().getActiveKeyId();
+            activeKeyId = Optional.ofNullable(defaultPolicy.get()).map(TokenPolicy::getActiveKeyId).orElse(null);
         }
 
-        if (!StringUtils.hasText(activeKeyId)) {
-            activeKeyId = LegacyTokenKey.LEGACY_TOKEN_KEY_ID;
-        }
-
-        return activeKeyId;
+        return StringUtils.hasText(activeKeyId) ? activeKeyId : LegacyTokenKey.LEGACY_TOKEN_KEY_ID;
     }
 
     public String getTokenEndpointUrl() throws URISyntaxException {

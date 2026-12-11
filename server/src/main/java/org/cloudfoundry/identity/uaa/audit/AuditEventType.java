@@ -69,7 +69,8 @@ public enum AuditEventType {
     GroupMembershipRemovedEvent(44),
     MtlsResourcePoliciesModified(45),
     MtlsResourceAuthorizationSuccess(46),
-    MtlsResourceAuthorizationFailure(47);
+    MtlsResourceAuthorizationFailure(47),
+    CryptoInventoryRead(48);
 
     private final int code;
 

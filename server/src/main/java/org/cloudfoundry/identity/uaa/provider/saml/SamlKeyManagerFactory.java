@@ -34,16 +34,18 @@ public final class SamlKeyManagerFactory {
     }
 
     public SamlKeyManager getKeyManager(SamlConfig config) {
-        boolean hasKeys = Optional.ofNullable(config)
-                .map(SamlConfig::getKeys)
-                .map(k -> !k.isEmpty())
-                .orElse(false);
-
-        if (hasKeys) {
+        if (hasZoneKeys(config)) {
             return new SamlConfigSamlKeyManagerImpl(config);
         }
         // fall back to default keys in samlConfigProps
         return new SamlConfigPropsSamlKeyManagerImpl(samlConfigProps);
+    }
+
+    public static boolean hasZoneKeys(SamlConfig config) {
+        return Optional.ofNullable(config)
+                .map(SamlConfig::getKeys)
+                .map(keys -> !keys.isEmpty())
+                .orElse(false);
     }
 
     //*****************************
@@ -150,18 +152,19 @@ public final class SamlKeyManagerFactory {
                     .toList());
 
             if (keyList.isEmpty()) {
-                SamlKey legacyKey = null;
-                if (samlConfigProps.getServiceProviderKey() != null && samlConfigProps.getServiceProviderCertificate() != null) {
-                    legacyKey = new SamlKey(samlConfigProps.getServiceProviderKey(), samlConfigProps.getServiceProviderKeyPassword(),
-                            samlConfigProps.getServiceProviderCertificate());
-                    log.warn("SAML should be setup with key map structure.");
-                } else if (samlConfigProps.getLegacyServiceProviderKey() != null && samlConfigProps.getLegacyServiceProviderCertificate() != null) {
-                    legacyKey = new SamlKey(samlConfigProps.getLegacyServiceProviderKey(), samlConfigProps.getLegacyServiceProviderKeyPassword(),
-                            samlConfigProps.getLegacyServiceProviderCertificate());
-                    log.error("This section is deprecated and will not work in near future anymore.");
-                }
-                if (legacyKey != null) {
-                    keyList.add(legacyKey);
+                switch (samlConfigProps.legacyCredentialSource()) {
+                    case SAML -> {
+                        keyList.add(new SamlKey(samlConfigProps.getServiceProviderKey(),
+                                samlConfigProps.getServiceProviderKeyPassword(), samlConfigProps.getServiceProviderCertificate()));
+                        log.warn("SAML should be setup with key map structure.");
+                    }
+                    case LOGIN -> {
+                        keyList.add(new SamlKey(samlConfigProps.getLegacyServiceProviderKey(),
+                                samlConfigProps.getLegacyServiceProviderKeyPassword(), samlConfigProps.getLegacyServiceProviderCertificate()));
+                        log.error("This section is deprecated and will not work in near future anymore.");
+                    }
+                    case NONE -> {
+                    }
                 }
             }
             return convertList(keyList);

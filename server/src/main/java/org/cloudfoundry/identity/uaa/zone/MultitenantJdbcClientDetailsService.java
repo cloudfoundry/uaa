@@ -231,6 +231,18 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
         return listFactory.getList(DEFAULT_FIND_STATEMENT, Collections.singletonMap("identityZoneId", zoneId), rowMapper);
     }
 
+    public List<ClientJwtConfigRow> listClientJwtConfigs() {
+        return jdbcTemplate.query("""
+                select identity_zone_id, client_id, client_jwt_config from oauth_client_details
+                where client_jwt_config is not null
+                order by identity_zone_id, client_id
+                """, (rs, _) -> new ClientJwtConfigRow(rs.getString("identity_zone_id"),
+                rs.getString("client_id"), rs.getString("client_jwt_config")));
+    }
+
+    public record ClientJwtConfigRow(String zoneId, String clientId, String config) {
+    }
+
     private Object[] getInsertClientDetailsFields(ClientDetails clientDetails, String zoneId) {
         Object[] fieldValues = getClientRowFieldValues(clientDetails, zoneId);
         Object[] clientDetailFieldsForUpdate = new Object[fieldValues.length + 3];
