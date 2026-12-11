@@ -126,7 +126,7 @@ class CbomGeneratorTest {
     }
 
     @Test
-    void isCycloneDx16() {
+    void isCycloneDx17() {
         Map<String, Object> bom = generate();
 
         assertThat(bom)
