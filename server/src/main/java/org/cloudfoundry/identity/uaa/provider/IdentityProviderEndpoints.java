@@ -291,6 +291,10 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
         return new ResponseEntity<>(body, OK);
     }
 
+    public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(String activeOnly, boolean rawConfig, String originKey) {
+        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, null, null);
+    }
+
     @GetMapping({"/", ""})
     public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
             @RequestParam(value = "active_only", required = false) String activeOnly,
