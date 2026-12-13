@@ -7,6 +7,7 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.cloudfoundry.identity.uaa.home.BuildInfo;
@@ -85,11 +86,7 @@ class CbomGeneratorTest {
         rsaKeyPem = pem(rsaPair);
         rsaCertPem = pem(selfSigned(rsaPair, "CN=token-signer", "SHA256withRSA"));
 
-        KeyPairGenerator ec = KeyPairGenerator.getInstance("EC");
-        ec.initialize(new ECGenParameterSpec("secp384r1"));
-        KeyPair ecPair = ec.generateKeyPair();
-        // the form UAA's own EC fixtures use: a PKCS#8 private key followed by the public key
-        ecKeyPem = pkcs8Pem(ecPair.getPrivate()) + pem(ecPair.getPublic());
+        ecKeyPem = ecPem("secp384r1");
 
         rsa.initialize(3072);
         KeyPair samlPair = rsa.generateKeyPair();
@@ -205,10 +202,24 @@ class CbomGeneratorTest {
             assertThat(properties(key)).contains(
                     Map.of("name", "uaa:zone-id", "value", "other-zone-id"),
                     Map.of("name", "uaa:zone-subdomain", "value", "other"));
-            assertThat(map(map(component("crypto/algorithm/ES384-384").get("cryptoProperties")).get("algorithmProperties")))
+            assertThat(map(map(component("crypto/algorithm/ES384-P-384").get("cryptoProperties")).get("algorithmProperties")))
                     .containsEntry("ellipticCurve", "nist/P-384")
                     .containsEntry("classicalSecurityLevel", 192)
                     .containsEntry("nistQuantumSecurityLevel", 0);
+        }
+
+        @Test
+        void sameSizeKeysOnDifferentCurvesReferToTheirOwnCurve() throws Exception {
+            otherZone.getConfig().getTokenPolicy().setKeyInformation(Map.of(
+                    "p256-key", keyInformation(ecPem("secp256r1"), null, null),
+                    "secp256k1-key", keyInformation(ecPem("secp256k1"), null, null)));
+
+            Map<String, Object> bom = generate();
+
+            assertThat(usageAlgorithmProperties(bom, "zone/other-zone-id/token-key/p256-key"))
+                    .containsEntry("ellipticCurve", "nist/P-256");
+            assertThat(usageAlgorithmProperties(bom, "zone/other-zone-id/token-key/secp256k1-key"))
+                    .containsEntry("ellipticCurve", "secg/secp256k1");
         }
 
         @Test
@@ -551,7 +562,7 @@ class CbomGeneratorTest {
 
         assertThat(CryptoAlgorithms.jwsVerificationAlgorithm("ES256", p384)).isNull();
         assertThat(CryptoAlgorithms.jwsVerificationAlgorithm("ES384", p384))
-                .containsEntry("bom-ref", "crypto/algorithm/ES384-384");
+                .containsEntry("bom-ref", "crypto/algorithm/ES384-P-384");
     }
 
     @Test
@@ -632,6 +643,15 @@ class CbomGeneratorTest {
         return map(map(component.get("cryptoProperties")).get("algorithmProperties"));
     }
 
+    /** The properties of the algorithm that a key's {@code uaa:usage-algorithm-ref} points to. */
+    private static Map<String, Object> usageAlgorithmProperties(Map<String, Object> bom, String keyRef) {
+        String algorithmRef = properties(component(bom, keyRef)).stream()
+                .filter(property -> CbomGenerator.USAGE_ALGORITHM_REF.equals(property.get("name")))
+                .map(property -> property.get("value"))
+                .findFirst().orElseThrow();
+        return algorithmProperties(component(bom, algorithmRef));
+    }
+
     private static Map<String, Object> material(Map<String, Object> component) {
         return map(map(component.get("cryptoProperties")).get("relatedCryptoMaterialProperties"));
     }
@@ -671,6 +691,15 @@ class CbomGeneratorTest {
                 Date.from(notBefore), Date.from(notBefore.plus(365, ChronoUnit.DAYS)), name, pair.getPublic());
         return new JcaX509CertificateConverter().getCertificate(
                 builder.build(new JcaContentSignerBuilder(signatureAlgorithm).build(pair.getPrivate())));
+    }
+
+    /** An EC key in the form UAA's own EC fixtures use: a PKCS#8 private key followed by the public key. */
+    private static String ecPem(String curve) throws Exception {
+        // the JDK's own provider no longer supports secp256k1
+        KeyPairGenerator ec = KeyPairGenerator.getInstance("EC", new BouncyCastleFipsProvider());
+        ec.initialize(new ECGenParameterSpec(curve));
+        KeyPair pair = ec.generateKeyPair();
+        return pkcs8Pem(pair.getPrivate()) + pem(pair.getPublic());
     }
 
     private static String pkcs8Pem(PrivateKey key) {

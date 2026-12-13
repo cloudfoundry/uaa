@@ -154,7 +154,7 @@ class CbomEndpointMockMvcTests {
                 "$.components[?(@['bom-ref'] == 'crypto/algorithm/RS256-2048')].cryptoProperties.algorithmProperties.cryptoFunctions");
         assertThat(algorithmFunctions).containsExactly(List.of("sign", "verify"));
         List<String> curves = JsonPath.read(body,
-                "$.components[?(@['bom-ref'] == 'crypto/algorithm/ES384-384')].cryptoProperties.algorithmProperties.ellipticCurve");
+                "$.components[?(@['bom-ref'] == 'crypto/algorithm/ES384-P-384')].cryptoProperties.algorithmProperties.ellipticCurve");
         assertThat(curves).containsExactly("nist/P-384");
     }
 

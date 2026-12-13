@@ -109,8 +109,12 @@ final class CryptoAlgorithms {
         return component;
     }
 
+    /** EC entries are told apart by curve, not size: P-256 and secp256k1 are both 256 bits. */
     static String jwsRef(String alg, KeyFacts key) {
-        return ALGORITHM_REF_PREFIX + alg + "-" + key.size();
+        String parameters = key.curve() == null
+                ? Integer.toString(key.size())
+                : key.curve().substring(key.curve().lastIndexOf('/') + 1);
+        return ALGORITHM_REF_PREFIX + alg + "-" + parameters;
     }
 
     /** The XML signature algorithm UAA signs SAML messages with (setting {@code login.saml.signatureAlgorithm}). */
