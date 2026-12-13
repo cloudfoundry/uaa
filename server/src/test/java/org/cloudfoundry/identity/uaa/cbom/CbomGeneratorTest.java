@@ -570,6 +570,35 @@ class CbomGeneratorTest {
         assertThat(CryptoAlgorithms.rsaSecurityLevel(modulusBits)).isEqualTo(level);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "RS256, 2048, 112", "RS256, 3072, 128", "RS256, 8192, 128", "RS256, 15360, 128",
+            "RS384, 2048, 112", "RS384, 8192, 192", "RS384, 15360, 192",
+            "RS512, 8192, 192", "RS512, 15360, 256",
+            "PS256, 8192, 128", "PS384, 15360, 192", "PS512, 15360, 256"
+    })
+    void rsaSignatureStrengthIsLimitedByKeyAndHash(String alg, int modulusBits, int level) {
+        assertThat(algorithmProperties(CryptoAlgorithms.jwsAlgorithm(alg, new KeyFacts(KeyFacts.RSA, modulusBits, null))))
+                .containsEntry("classicalSecurityLevel", level);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ES256, 256, nist/P-256, 128", "ES256K, 256, secp256k1, 128", "ES384, 384, nist/P-384, 192",
+            "ES512, 521, nist/P-521, 256", "ES256, 384, nist/P-384, 128"
+    })
+    void ecSignatureStrengthIsLimitedByKeyAndHash(String alg, int size, String curve, int level) {
+        assertThat(algorithmProperties(CryptoAlgorithms.jwsAlgorithm(alg, new KeyFacts(KeyFacts.EC, size, curve))))
+                .containsEntry("classicalSecurityLevel", level);
+    }
+
+    @Test
+    void unrecognizedJwsAlgorithmHasNoGuessedClassicalSecurityLevel() {
+        assertThat(algorithmProperties(CryptoAlgorithms.jwsAlgorithm("RS999", new KeyFacts(KeyFacts.RSA, 8192, null))))
+                .doesNotContainKey("classicalSecurityLevel")
+                .containsEntry("nistQuantumSecurityLevel", 0);
+    }
+
     private Map<String, Object> generate() {
         return generator(SignatureAlgorithm.SHA256).generate();
     }
@@ -597,6 +626,10 @@ class CbomGeneratorTest {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> components(Map<String, Object> bom) {
         return (List<Map<String, Object>>) bom.get("components");
+    }
+
+    private static Map<String, Object> algorithmProperties(Map<String, Object> component) {
+        return map(map(component.get("cryptoProperties")).get("algorithmProperties"));
     }
 
     private static Map<String, Object> material(Map<String, Object> component) {

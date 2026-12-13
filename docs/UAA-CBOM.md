@@ -77,7 +77,9 @@ For the whole UAA:
 Zone entries carry `uaa:zone-id`, `uaa:zone-active`, and `uaa:zone-subdomain` when the subdomain is nonempty.
 Inherited credentials and disabled zones are listed in `metadata.properties`.
 
-RSA and EC JWS entries report a `classicalSecurityLevel` based on the key size (NIST SP 800-57 Part 1).
+RSA and EC JWS entries report a `classicalSecurityLevel`: the lower of the key's strength and the hash's collision
+resistance (NIST SP 800-57 Part 1). An 8192-bit RSA key used with RS256 is 128, because SHA-256 is the limit. An
+algorithm the CBOM does not recognize has no `classicalSecurityLevel`.
 Their `nistQuantumSecurityLevel` is `0`, meaning they meet none of the NIST post-quantum security categories.
 
 ## How to read it

@@ -14,30 +14,31 @@ import static java.util.Map.entry;
  * Builds the CycloneDX 1.7 {@code cryptoProperties} of each algorithm UAA can use.
  *
  * <p>Security levels are only filled in where they follow from a standard: NIST SP 800-57 Part 1 for RSA and EC
- * key sizes, and {@code nistQuantumSecurityLevel} 0 for RSA and EC, which a large quantum computer breaks. Where
- * no single number is right (HMAC, bcrypt) the field is left out rather than guessed.
+ * key sizes and hashes, and {@code nistQuantumSecurityLevel} 0 for RSA and EC, which a large quantum computer
+ * breaks. Where no single number is right (HMAC, bcrypt, an unrecognized JWS algorithm) the field is left out
+ * rather than guessed.
  */
 final class CryptoAlgorithms {
 
     static final String ALGORITHM_REF_PREFIX = "crypto/algorithm/";
 
-    private record Jws(String family, String oid, String description) {
+    private record Jws(String family, int hashBits, String oid, String description) {
     }
 
     private static final Map<String, Jws> JWS = Map.ofEntries(
-            entry("RS256", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.11", "RSASSA-PKCS1-v1_5 using SHA-256")),
-            entry("RS384", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.12", "RSASSA-PKCS1-v1_5 using SHA-384")),
-            entry("RS512", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.13", "RSASSA-PKCS1-v1_5 using SHA-512")),
-            entry("PS256", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-256 and MGF1 with SHA-256")),
-            entry("PS384", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-384 and MGF1 with SHA-384")),
-            entry("PS512", new Jws(KeyFacts.RSA, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-512 and MGF1 with SHA-512")),
-            entry("ES256", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.2", "ECDSA using P-256 and SHA-256")),
-            entry("ES256K", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.2", "ECDSA using secp256k1 and SHA-256")),
-            entry("ES384", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.3", "ECDSA using P-384 and SHA-384")),
-            entry("ES512", new Jws(KeyFacts.EC, "1.2.840.10045.4.3.4", "ECDSA using P-521 and SHA-512")),
-            entry("HS256", new Jws(KeyFacts.OCT, "1.2.840.113549.2.9", "HMAC using SHA-256")),
-            entry("HS384", new Jws(KeyFacts.OCT, "1.2.840.113549.2.10", "HMAC using SHA-384")),
-            entry("HS512", new Jws(KeyFacts.OCT, "1.2.840.113549.2.11", "HMAC using SHA-512"))
+            entry("RS256", new Jws(KeyFacts.RSA, 256, "1.2.840.113549.1.1.11", "RSASSA-PKCS1-v1_5 using SHA-256")),
+            entry("RS384", new Jws(KeyFacts.RSA, 384, "1.2.840.113549.1.1.12", "RSASSA-PKCS1-v1_5 using SHA-384")),
+            entry("RS512", new Jws(KeyFacts.RSA, 512, "1.2.840.113549.1.1.13", "RSASSA-PKCS1-v1_5 using SHA-512")),
+            entry("PS256", new Jws(KeyFacts.RSA, 256, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-256 and MGF1 with SHA-256")),
+            entry("PS384", new Jws(KeyFacts.RSA, 384, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-384 and MGF1 with SHA-384")),
+            entry("PS512", new Jws(KeyFacts.RSA, 512, "1.2.840.113549.1.1.10", "RSASSA-PSS using SHA-512 and MGF1 with SHA-512")),
+            entry("ES256", new Jws(KeyFacts.EC, 256, "1.2.840.10045.4.3.2", "ECDSA using P-256 and SHA-256")),
+            entry("ES256K", new Jws(KeyFacts.EC, 256, "1.2.840.10045.4.3.2", "ECDSA using secp256k1 and SHA-256")),
+            entry("ES384", new Jws(KeyFacts.EC, 384, "1.2.840.10045.4.3.3", "ECDSA using P-384 and SHA-384")),
+            entry("ES512", new Jws(KeyFacts.EC, 512, "1.2.840.10045.4.3.4", "ECDSA using P-521 and SHA-512")),
+            entry("HS256", new Jws(KeyFacts.OCT, 256, "1.2.840.113549.2.9", "HMAC using SHA-256")),
+            entry("HS384", new Jws(KeyFacts.OCT, 384, "1.2.840.113549.2.10", "HMAC using SHA-384")),
+            entry("HS512", new Jws(KeyFacts.OCT, 512, "1.2.840.113549.2.11", "HMAC using SHA-512"))
     );
 
     private static final Map<String, String> HASH_OIDS = Map.of(
@@ -93,7 +94,7 @@ final class CryptoAlgorithms {
         } else if (alg.startsWith("PS")) {
             props.put("padding", "other");
         }
-        securityLevels(props, key);
+        securityLevels(props, jws, key);
 
         Map<String, Object> crypto = new LinkedHashMap<>();
         crypto.put("assetType", "algorithm");
@@ -221,20 +222,20 @@ final class CryptoAlgorithms {
         return props;
     }
 
-    private static void securityLevels(Map<String, Object> props, KeyFacts key) {
-        switch (key.type()) {
-            case KeyFacts.RSA -> {
-                props.put("classicalSecurityLevel", rsaSecurityLevel(key.size()));
-                props.put("nistQuantumSecurityLevel", 0);
-            }
-            case KeyFacts.EC -> {
-                props.put("classicalSecurityLevel", Math.min(key.size() / 2, 256));
-                props.put("nistQuantumSecurityLevel", 0);
-            }
-            default -> {
-                // HMAC: strength depends on both the secret and the hash; no single standard number
-            }
+    /**
+     * A signature is only as strong as the weaker of its key and its hash's collision resistance, which is half
+     * the digest length (NIST SP 800-57 Part 1 Rev. 5, Table 3).
+     */
+    private static void securityLevels(Map<String, Object> props, Jws jws, KeyFacts key) {
+        if (!key.isAsymmetric()) {
+            // HMAC: strength depends on both the secret and the hash; no single standard number
+            return;
         }
+        if (jws != null) {
+            int keyStrength = KeyFacts.RSA.equals(key.type()) ? rsaSecurityLevel(key.size()) : key.size() / 2;
+            props.put("classicalSecurityLevel", Math.min(keyStrength, jws.hashBits() / 2));
+        }
+        props.put("nistQuantumSecurityLevel", 0);
     }
 
     /** NIST SP 800-57 Part 1 Rev. 5, Table 2: the strength a modulus of at least this size gives. */
