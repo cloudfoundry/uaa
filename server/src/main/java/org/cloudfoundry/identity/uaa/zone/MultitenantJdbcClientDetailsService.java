@@ -141,6 +141,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
             <=> cast(convert(? using utf8mb4) as binary)""";
 
     private static final int MAX_CLIENT_JWT_DELETE_ATTEMPTS = 5;
+    private static final int AUTO_APPROVE_COLUMN_LENGTH = 1024;
 
     static final String DEFAULT_DELETE_STATEMENT =
             "delete from oauth_client_details where client_id = ? and identity_zone_id = ?";
@@ -257,6 +258,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     private Object[] getClientRowFieldValues(ClientDetails clientDetails, String zoneId) {
 
         Map<String, Object> additionalInformation = new HashMap<>(clientDetails.getAdditionalInformation());
+        String autoApprove = storeAutoApproveScopes(clientDetails, additionalInformation);
+        additionalInformation.remove("resource_ids");
         Collection<String> requiredGroups = (Collection<String>) additionalInformation.remove(REQUIRED_USER_GROUPS);
 
         String json;
@@ -277,7 +280,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
                 clientDetails.getAccessTokenValiditySeconds(),
                 clientDetails.getRefreshTokenValiditySeconds(),
                 json,
-                getAutoApproveScopes(clientDetails),
+                autoApprove,
                 new Timestamp(System.currentTimeMillis()),
                 collectionToString(requiredGroups),
                 clientDetails.getClientId(),
@@ -293,7 +296,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
         }
     }
 
-    private String getAutoApproveScopes(ClientDetails clientDetails) {
+    private String storeAutoApproveScopes(ClientDetails clientDetails, Map<String, Object> additionalInformation) {
+        Object legacyAutoApprove = additionalInformation.remove(ClientConstants.AUTO_APPROVE);
         if (clientDetails.isAutoApprove("true")) {
             return "true"; // all scopes autoapproved
         }
@@ -303,7 +307,55 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
                 scopes.add(scope);
             }
         }
-        return collectionToCommaDelimitedString(scopes);
+        String typedScopes = collectionToCommaDelimitedString(scopes);
+        boolean typedScopesFit = canStoreApprovalScopes(typedScopes, scopes);
+        mergeLegacyAutoApprove(scopes, legacyAutoApprove);
+        if (scopes.contains("true")) {
+            return "true";
+        }
+        String serialized = collectionToCommaDelimitedString(scopes);
+        if (canStoreApprovalScopes(serialized, scopes)) {
+            return serialized;
+        }
+        // Preserve an existing split when merging into either column alone could exceed its capacity.
+        if (legacyAutoApprove != null && typedScopesFit) {
+            additionalInformation.put(ClientConstants.AUTO_APPROVE, legacyAutoApprove);
+            return typedScopes;
+        }
+        additionalInformation.put(ClientConstants.AUTO_APPROVE, scopes);
+        return "";
+    }
+
+    private static boolean canStoreApprovalScopes(String serialized, Set<String> scopes) {
+        // The dedicated column is VARCHAR(1024) and cannot escape commas in scope names.
+        return serialized.length() <= AUTO_APPROVE_COLUMN_LENGTH && commaDelimitedListToSet(serialized).equals(scopes);
+    }
+
+    private static void mergeLegacyAutoApprove(Set<String> scopes, Object legacyAutoApprove) {
+        if (Boolean.TRUE.equals(legacyAutoApprove) || "true".equals(legacyAutoApprove)) {
+            scopes.add("true");
+        } else if (legacyAutoApprove instanceof Collection<?> legacyScopes) {
+            for (Object scope : legacyScopes) {
+                if (scope instanceof String scopeName) {
+                    scopes.add(scopeName);
+                }
+            }
+        }
+    }
+
+    public static void readClientMetadata(UaaClientDetails details, String json, String storedAutoApprove) {
+        Set<String> scopes = commaDelimitedListToSet(storedAutoApprove);
+        if (json != null) {
+            try {
+                Map<String, Object> additionalInformation = JsonUtils.readValue(json, new TypeReference<>() {});
+                mergeLegacyAutoApprove(scopes, additionalInformation.remove(ClientConstants.AUTO_APPROVE));
+                additionalInformation.remove("resource_ids");
+                details.setAdditionalInformation(additionalInformation);
+            } catch (Exception e) {
+                logger.warn("Could not decode JSON for additional information: {}", details, e);
+            }
+        }
+        details.setAutoApproveScopes(scopes);
     }
 
     @Override
@@ -551,35 +603,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
             if (rs.getObject(10) != null) {
                 details.setRefreshTokenValiditySeconds(rs.getInt(10));
             }
-            String json = rs.getString(11);
-            String scopes = rs.getString(12);
-            Set<String> autoApproveScopes = new HashSet<>();
-            if (scopes != null) {
-                autoApproveScopes = commaDelimitedListToSet(scopes);
-            }
-            if (json != null) {
-                try {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> additionalInformation = JsonUtils.readValue(json, Map.class);
-                    Object autoApprovedFromAddInfo = additionalInformation.remove(ClientConstants.AUTO_APPROVE);
-                    details.setAdditionalInformation(additionalInformation);
-                    if (autoApprovedFromAddInfo != null) {
-                        if (autoApprovedFromAddInfo instanceof Boolean boolean1 && boolean1 || "true".equals(autoApprovedFromAddInfo)) {
-                            autoApproveScopes.add("true");
-                        } else if (autoApprovedFromAddInfo instanceof Collection<?>) {
-                            @SuppressWarnings("unchecked")
-                            Collection<? extends String> approvedScopes = (Collection<? extends String>) autoApprovedFromAddInfo;
-                            autoApproveScopes.addAll(approvedScopes);
-                        }
-                    }
-
-                } catch (Exception e) {
-                    logger.warn("Could not decode JSON for additional information: {}", details, e);
-                }
-            }
-
-            details.setAutoApproveScopes(autoApproveScopes);
-
+            readClientMetadata(details, rs.getString(11), rs.getString(12));
 
             // lastModified
             if (rs.getObject(13) != null) {
