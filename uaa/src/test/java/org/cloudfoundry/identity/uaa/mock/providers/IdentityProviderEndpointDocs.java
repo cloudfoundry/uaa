@@ -162,11 +162,11 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
     private static final Snippet commonRequestParams = queryParameters(parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("<small><mark>UAA 3.4.0</mark></small> Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."));
 
     private static final Snippet listRequestParams = queryParameters(
-                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."),
-                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all."),
-                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin. Combining this with either pagination parameter returns HTTP 400."),
-                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Supplying either pagination parameter enables paging in origin-key and ID order. Values below 1 or non-integers return HTTP 400."),
-                parameterWithName("count").optional("100").type(NUMBER).description("Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.")
+                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string.").optional(),
+                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all.").optional(),
+                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin. Combining this with either pagination parameter returns HTTP 400.").optional(),
+                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Supplying either pagination parameter enables paging in origin-key and ID order. Values below 1 or non-integers return HTTP 400.").optional(),
+                parameterWithName("count").optional("100").type(NUMBER).description("Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.").optional()
         );
 
     private String adminToken;
