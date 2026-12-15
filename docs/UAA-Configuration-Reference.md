@@ -28,6 +28,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
   - [LDAP](#ldap)
   - [Encryption](#encryption)
   - [Rate Limiting](#rate-limiting)
+  - [Cryptography Bill of Materials](#cryptography-bill-of-materials)
   - [REST Template (HTTP Client)](#rest-template-http-client)
   - [Tracing (Brave/Zipkin)](#tracing-bravezipkin)
   - [Health & Shutdown](#health--shutdown)
@@ -320,6 +321,12 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#ratelimitloggingoption) `ratelimit.loggingOption` | `OnlyLimited`| Rate-limit logging mode|
 | [↪](#ratelimitcredentialid) `ratelimit.credentialID` | —| Regex for credential extraction|
 | [↪](#ratelimitlimitermappings) `ratelimit.limiterMappings` | `[]`| Rate-limit rules|
+
+### Cryptography Bill of Materials
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| [↪](#uaacbomenabled) `uaa.cbom.enabled` | `false`| Serve the CBOM to platform operators at `GET /cbom`|
 
 ### REST Template (HTTP Client)
 
@@ -3321,6 +3328,22 @@ ratelimit:
 ```
 
 [Back to table](#rate-limiting)
+
+---
+
+### `uaa.cbom.enabled`
+
+**Default:** `false`
+**Source:** [`UaaProperties.Cbom`](../server/src/main/java/org/cloudfoundry/identity/uaa/UaaProperties.java)
+**Type:** `boolean`
+
+When `true`, `GET /cbom` returns a Cryptography Bill of Materials (CycloneDX 1.7, ECMA-424) for this UAA.
+It includes metadata about token signing keys, SAML keys and certificates, inline client JWT verification
+keys, and the algorithms they use. Send a default-zone `uaa.admin` bearer token in the `Authorization` header.
+UAA audits each successful read. See
+[UAA-CBOM.md](UAA-CBOM.md).
+
+[Back to table](#cryptography-bill-of-materials)
 
 ---
 

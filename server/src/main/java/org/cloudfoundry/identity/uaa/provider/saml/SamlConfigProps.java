@@ -146,6 +146,30 @@ public class SamlConfigProps implements EnvironmentAware {
         return keys != null ? keys.get(activeKeyId) : null;
     }
 
+    enum LegacyCredentialSource {
+        SAML, LOGIN, NONE
+    }
+
+    LegacyCredentialSource legacyCredentialSource() {
+        if (serviceProviderKey != null && serviceProviderCertificate != null) {
+            return LegacyCredentialSource.SAML;
+        }
+        if (legacyServiceProviderKey != null && legacyServiceProviderCertificate != null) {
+            return LegacyCredentialSource.LOGIN;
+        }
+        return LegacyCredentialSource.NONE;
+    }
+
+    /** The certificate for the legacy UAA-wide credential, when its private key is also configured. */
+    @Nullable
+    public String legacySamlCertificate() {
+        return switch (legacyCredentialSource()) {
+            case SAML -> serviceProviderCertificate;
+            case LOGIN -> legacyServiceProviderCertificate;
+            case NONE -> null;
+        };
+    }
+
     /**
      * Remark: The providers map can have dots in key, typically because of domain names, e.g. cloudfoundry.org
      * With spring-boot Configuration annotations we loose the context, therefore use the map from YamlMapFactoryBean

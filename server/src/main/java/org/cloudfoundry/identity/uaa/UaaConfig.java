@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @EnableConfigurationProperties({
         UaaProperties.Uaa.class,
+        UaaProperties.Cbom.class,
         UaaProperties.Login.class,
         UaaProperties.Logout.class,
         UaaProperties.Servlet.class,

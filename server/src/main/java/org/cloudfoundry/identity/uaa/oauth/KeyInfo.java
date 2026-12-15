@@ -7,6 +7,8 @@ import com.nimbusds.jose.JWSSigner;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.crypto.bc.BouncyCastleFIPSProviderSingleton;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKParameterNames;
 import com.nimbusds.jose.jwk.OctetSequenceKey;
@@ -114,6 +116,14 @@ public class KeyInfo {
 
     public String type() {
         return this.type.name();
+    }
+
+    public int keySize() {
+        return jwk.size();
+    }
+
+    public Curve ecCurve() {
+        return jwk instanceof ECKey ecKey ? ecKey.getCurve() : null;
     }
 
     public String verifierKey() {
