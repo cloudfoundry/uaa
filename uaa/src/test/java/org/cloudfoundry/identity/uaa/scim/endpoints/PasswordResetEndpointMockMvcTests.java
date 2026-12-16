@@ -284,6 +284,22 @@ class PasswordResetEndpointMockMvcTests {
                 .andExpect(jsonPath("$.username").value(scimUser.getUserName()));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/password_resets", "/password_resets/",
+            "/password_change", "/password_change/"
+    })
+    void passwordEndpointsRejectClientWithoutLoginScope(String path) throws Exception {
+        String token = testClient.getClientCredentialsOAuthAccessToken("notifications", "notificationssecret", null);
+
+        mockMvc.perform(post(path)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("insufficient_scope"));
+    }
+
     @Test
     void zoneAdminCanResetsAndChangePassword() throws Exception {
         String subDomain = generator.generate();
