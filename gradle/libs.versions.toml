@@ -77,7 +77,7 @@ bouncyCastleUtilFips = { module = "org.bouncycastle:bcutil-fips", version.ref = 
 javaBuildpackClientCertificateMapper = { module = "org.cloudfoundry:java-buildpack-client-certificate-mapper-jakarta", version.ref = "javaBuildpackClientCertificateMapper" }
 
 # CycloneDX
-cyclonedxCore = "org.cyclonedx:cyclonedx-core-java:13.2.0"
+cyclonedxCore = "org.cyclonedx:cyclonedx-core-java:13.5.0"
 
 # Eclipse JGit
 eclipseJgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "eclipseJgit" }
