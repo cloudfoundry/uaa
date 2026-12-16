@@ -411,18 +411,19 @@ class IdentityZoneEndpointsMockMvcZonePathTests {
         assertThat(groups).as("Scopes should have been bootstrapped into the new zone").containsAll(ZoneManagementScopes.getSystemScopes());
     }
 
-    @Test
-    void getZonesAsIdentityClient() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"/identity-zones", "/identity-zones/"})
+    void getZonesAsIdentityClient(String path) throws Exception {
         String id = generator.generate();
         IdentityZone created = createZone(id, HttpStatus.CREATED, identityClientToken, new IdentityZoneConfiguration());
 
         mockMvc.perform(
-                        get("/identity-zones/")
+                        get(path)
                                 .header("Authorization", "Bearer " + lowPrivilegeToken))
                 .andExpect(status().isForbidden());
 
         MvcResult result = mockMvc.perform(
-                        get("/identity-zones/")
+                        get(path)
                                 .header("Authorization", "Bearer " + identityClientToken))
                 .andDo(print())
                 .andExpect(status().isOk())

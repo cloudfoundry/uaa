@@ -48,7 +48,7 @@ class IdentityZoneSecurityConfiguration {
                 .securityMatcher("/identity-zones/**", "/identity-providers/**")
                 .authenticationManager(emptyAuthenticationManager)
                 .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers(HttpMethod.GET, "/identity-zones").access(
+                    auth.requestMatchers(HttpMethod.GET, "/identity-zones", "/identity-zones/").access(
                             anyOf()
                                     .isUaaAdmin()
                                     .isZoneAdmin()

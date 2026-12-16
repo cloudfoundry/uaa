@@ -256,8 +256,8 @@ class LoginSecurityConfiguration {
         var emptyAuthenticationManager = new ProviderManager(new AuthenticationManagerBeanDefinitionParser.NullAuthenticationProvider());
 
         var originalFilterChain = http
-                .securityMatcher("/password_*")
-                .authorizeHttpRequests(auth -> auth.requestMatchers("/password_*").access(
+                .securityMatcher("/password_resets", "/password_resets/", "/password_change", "/password_change/")
+                .authorizeHttpRequests(auth -> auth.anyRequest().access(
                         anyOf()
                                 .isZoneAdmin()
                                 .hasScope("oauth.login")

@@ -23,6 +23,8 @@ import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
@@ -259,9 +261,10 @@ class PasswordResetEndpointMockMvcTests {
                 .andExpect(jsonPath("$.message").value("Your new password cannot be the same as the old password."));
     }
 
-    @Test
-    void uaaAdminCanChangePassword() throws Exception {
-        MvcResult mvcResult = mockMvc.perform(post("/password_resets")
+    @ParameterizedTest
+    @ValueSource(strings = {"", "/"})
+    void uaaAdminCanChangePassword(String suffix) throws Exception {
+        MvcResult mvcResult = mockMvc.perform(post("/password_resets" + suffix)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(APPLICATION_JSON)
                         .content(scimUser.getUserName())
@@ -271,7 +274,7 @@ class PasswordResetEndpointMockMvcTests {
         String code = Objects.requireNonNull(JsonUtils.readValue(responseString, new TypeReference<Map<String, String>>() {
         })).get("code");
 
-        mockMvc.perform(post("/password_change")
+        mockMvc.perform(post("/password_change" + suffix)
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(APPLICATION_JSON)
                         .content("{\"code\":\"" + code + "\",\"new_password\":\"new-password\"}")
