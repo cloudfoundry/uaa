@@ -9,6 +9,7 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
@@ -30,7 +31,9 @@ public class ScimUserService {
         this.aliasHandler = aliasHandler;
         this.scimUserProvisioning = scimUserProvisioning;
         this.identityZoneManager = identityZoneManager;
-        this.transactionTemplate = transactionTemplate;
+        // Keep the shared template's defaults unchanged; user creation in a zone with a user limit needs READ_COMMITTED.
+        this.transactionTemplate = new TransactionTemplate(transactionTemplate.getTransactionManager(), transactionTemplate);
+        this.transactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.aliasEntitiesEnabled = aliasEntitiesEnabled;
     }
 

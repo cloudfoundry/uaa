@@ -68,6 +68,24 @@ class JdbcIdentityProviderProvisioningTests {
     }
 
     @Test
+    void retrievesStablePagesWithinTheRequestedZoneAndActivityFilter() {
+        jdbcIdentityProviderProvisioning.create(MultitenancyFixture.identityProvider("c", otherZoneId1), otherZoneId1);
+        var inactive = MultitenancyFixture.identityProvider("b", otherZoneId1);
+        inactive.setActive(false);
+        jdbcIdentityProviderProvisioning.create(inactive, otherZoneId1);
+        jdbcIdentityProviderProvisioning.create(MultitenancyFixture.identityProvider("a", otherZoneId1), otherZoneId1);
+        jdbcIdentityProviderProvisioning.create(MultitenancyFixture.identityProvider("a", otherZoneId2), otherZoneId2);
+
+        assertThat(jdbcIdentityProviderProvisioning.retrievePage(false, otherZoneId1, 0, 2))
+                .extracting(IdentityProvider::getOriginKey).containsExactly("a", "b");
+        assertThat(jdbcIdentityProviderProvisioning.retrievePage(false, otherZoneId1, 2, 2))
+                .extracting(IdentityProvider::getOriginKey).containsExactly("c");
+        assertThat(jdbcIdentityProviderProvisioning.retrievePage(true, otherZoneId1, 1, 2))
+                .extracting(IdentityProvider::getOriginKey).containsExactly("c");
+        assertThat(jdbcIdentityProviderProvisioning.retrievePage(false, otherZoneId1, 3, 2)).isEmpty();
+    }
+
+    @Test
     void deleteProvidersInZone() {
         //action - delete zone
         //should delete providers

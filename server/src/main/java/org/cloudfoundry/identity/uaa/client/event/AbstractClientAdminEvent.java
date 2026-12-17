@@ -16,6 +16,7 @@ package org.cloudfoundry.identity.uaa.client.event;
 import org.cloudfoundry.identity.uaa.audit.AuditEvent;
 import org.cloudfoundry.identity.uaa.audit.AuditEventType;
 import org.cloudfoundry.identity.uaa.audit.event.AbstractUaaEvent;
+import org.cloudfoundry.identity.uaa.client.TlsClientAuthConfiguration;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
@@ -61,12 +62,32 @@ public abstract class AbstractClientAdminEvent extends AbstractUaaEvent {
                         .map(GrantedAuthority::getAuthority)
                         .toList();
         auditData.put("authorities", authorities);
+        addMtlsAllowedResources(clientDetails, auditData);
         return createAuditRecord(
                 clientDetails.getClientId(),
                 getAuditEventType(),
                 getOrigin(getPrincipal()),
                 JsonUtils.writeValueAsString(auditData)
         );
+    }
+
+    /**
+     * Which audiences an mTLS client may request is part of what a client change changes -- the inline
+     * list, or the name of the zone policy it uses. Only these two settings are copied; certificate
+     * material and the rest of the client's additional information stay out of the audit record.
+     */
+    private static void addMtlsAllowedResources(ClientDetails clientDetails, Map<String, Object> auditData) {
+        Map<String, Object> info = clientDetails.getAdditionalInformation();
+        if (info == null) {
+            return;
+        }
+        for (String key : List.of(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES,
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF)) {
+            Object value = info.get(key);
+            if (value != null) {
+                auditData.put(key, value);
+            }
+        }
     }
 
 }

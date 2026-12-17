@@ -304,6 +304,61 @@ class MultitenantJdbcClientDetailsServiceTests {
         assertThat(clientDetails.getAutoApproveScopes()).contains("true");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void keepsLegacyAutoApprovalWhenColumnCannotRepresentIt(boolean exceedsColumnLength) {
+        String scope = exceedsColumnLength ? "approved." + "x".repeat(1024) : "approved,scope";
+        UaaClientDetails client = new UaaClientDetails();
+        client.setClientId("legacy-client-approvals");
+        client.addAdditionalInformation(ClientConstants.AUTO_APPROVE, List.of(scope));
+
+        service.addClientDetails(client, currentZoneId);
+
+        UaaClientDetails loaded = (UaaClientDetails) service.loadClientByClientId(client.getClientId(), currentZoneId);
+        assertThat(loaded.getAutoApproveScopes()).containsExactly(scope);
+        assertThat(loaded.getAdditionalInformation()).doesNotContainKey(ClientConstants.AUTO_APPROVE);
+        assertThat(jdbcTemplate.queryForObject(
+                "select autoapprove from oauth_client_details where client_id = ? and identity_zone_id = ?",
+                String.class, client.getClientId(), currentZoneId)).isEmpty();
+    }
+
+    @Test
+    void storesOversizedTypedApprovalInMetadataWithoutLosingIt() {
+        String scope = "approved." + "x".repeat(1024);
+        UaaClientDetails client = new UaaClientDetails();
+        client.setClientId("oversized-typed-approvals");
+        client.setScope(List.of(scope));
+        client.setAutoApproveScopes(List.of(scope));
+
+        service.addClientDetails(client, currentZoneId);
+
+        UaaClientDetails loaded = (UaaClientDetails) service.loadClientByClientId(client.getClientId(), currentZoneId);
+        assertThat(loaded.getAutoApproveScopes()).containsExactly(scope);
+        assertThat(loaded.getAdditionalInformation()).doesNotContainKey(ClientConstants.AUTO_APPROVE);
+        assertThat(jdbcTemplate.queryForObject(
+                "select autoapprove from oauth_client_details where client_id = ? and identity_zone_id = ?",
+                String.class, client.getClientId(), currentZoneId)).isEmpty();
+    }
+
+    @Test
+    void preservesSplitApprovalStorageWhenMergedScopesDoNotFit() {
+        String typedScope = "typed." + "x".repeat(900);
+        String legacyScope = "legacy." + "y".repeat(200);
+        String description = "d".repeat(3800);
+        UaaClientDetails client = new UaaClientDetails();
+        client.setClientId("split-client-approvals");
+        client.setScope(List.of(typedScope));
+        client.setAutoApproveScopes(List.of(typedScope));
+        client.setAdditionalInformation(Map.of(ClientConstants.AUTO_APPROVE, List.of(legacyScope), "description", description));
+
+        service.addClientDetails(client, currentZoneId);
+
+        UaaClientDetails loaded = (UaaClientDetails) service.loadClientByClientId(client.getClientId(), currentZoneId);
+        assertThat(loaded.getAutoApproveScopes()).containsExactlyInAnyOrder(typedScope, legacyScope);
+        assertThat(loaded.getAdditionalInformation()).containsEntry("description", description)
+                .doesNotContainKey(ClientConstants.AUTO_APPROVE);
+    }
+
     @Test
     void loadingClientIdWithSingleDetails() {
         jdbcTemplate.update(INSERT_SQL,

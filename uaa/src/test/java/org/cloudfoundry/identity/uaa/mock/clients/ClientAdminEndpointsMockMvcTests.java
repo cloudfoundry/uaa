@@ -1,6 +1,9 @@
 package org.cloudfoundry.identity.uaa.mock.clients;
 
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import com.google.common.base.Strings;
 import com.google.common.collect.Iterables;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
@@ -192,6 +195,114 @@ class ClientAdminEndpointsMockMvcTests {
         verify(mockApplicationEventPublisher, times(1)).publishEvent(abstractUaaEventCaptor.capture());
         assertThat(abstractUaaEventCaptor.getValue().getAuditEvent().getType()).isEqualTo(AuditEventType.ClientCreateSuccess);
         assertThat(client.getAdditionalInformation()).containsEntry("name", "Client " + client.getClientId());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "[\"scim.read\",\"cc.read\"] | cc.read,scim.read",
+            "true | cc.read,true",
+            "false | cc.read",
+            "[] | cc.read"
+    })
+    void listsClientWithMergedAutoApproval(String legacyAutoApprove, String expectedScopes) throws Exception {
+        String clientId = generator.generate();
+        createClient(adminToken, clientId, SECRET, List.of("client_credentials"));
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set autoapprove = ?, additional_information = ? where client_id = ? and identity_zone_id = 'uaa'",
+                "cc.read", "{\"autoapprove\":" + legacyAutoApprove + ",\"name\":\"Bootstrap client\"}", clientId);
+
+        JsonNode client = listClientWithoutDuplicateKeys(clientId);
+
+        assertThat(client.path("autoapprove").isArray()).isTrue();
+        assertThat(client.path("autoapprove").valueStream().map(JsonNode::asString))
+                .containsExactlyInAnyOrder(expectedScopes.split(","));
+        assertThat(client.path("name").asString()).isEqualTo("Bootstrap client");
+    }
+
+    @Test
+    void listsClientWithCanonicalResourceIds() throws Exception {
+        String clientId = generator.generate();
+        createClient(adminToken, clientId, SECRET, List.of("client_credentials"));
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set resource_ids = ?, additional_information = ? where client_id = ? and identity_zone_id = 'uaa'",
+                "none", "{\"resource_ids\":\"legacy-resource\",\"name\":\"Bootstrap client\"}", clientId);
+
+        JsonNode client = listClientWithoutDuplicateKeys(clientId);
+
+        assertThat(client.path("resource_ids").isArray()).isTrue();
+        assertThat(client.path("resource_ids").valueStream().map(JsonNode::asString)).containsExactly("none");
+        assertThat(client.path("name").asString()).isEqualTo("Bootstrap client");
+    }
+
+    @Test
+    void createsClientWithCanonicalApprovalAndResourceFields() throws Exception {
+        String clientId = generator.generate();
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"client_id":"%s","client_secret":"secret",
+                                 "authorized_grant_types":["client_credentials"],"scope":["cc.read"],
+                                 "autoapprove":["cc.read"],"resource_ids":["requested-resource"]}
+                                """.formatted(clientId)))
+                .andExpect(status().isCreated());
+
+        assertCanonicalClientFields(clientId, "cc.read");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            ",\"autoapprove\":[] | ''",
+            ",\"autoapprove\":[\"scim.read\"] | scim.read",
+            "'' | true"
+    })
+    void updatesClientWithLegacyApprovalAndResourceFields(String approvalUpdate, String expectedStoredApproval) throws Exception {
+        String clientId = generator.generate();
+        createClient(adminToken, clientId, SECRET, List.of("client_credentials"));
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set scope = ?, autoapprove = ?, additional_information = ? where client_id = ? and identity_zone_id = 'uaa'",
+                "cc.read,scim.read", "cc.read", """
+                        {"autoapprove":true,"resource_ids":"legacy-resource","name":"Bootstrap client"}
+                        """, clientId);
+
+        mockMvc.perform(put("/oauth/clients/{clientId}", clientId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"client_id":"%s","resource_ids":[]%s}
+                                """.formatted(clientId, approvalUpdate)))
+                .andExpect(status().isOk());
+
+        assertCanonicalClientFields(clientId, expectedStoredApproval);
+        assertThat(listClientWithoutDuplicateKeys(clientId).path("name").asString()).isEqualTo("Bootstrap client");
+    }
+
+    private void assertCanonicalClientFields(String clientId, String expectedStoredApproval) {
+        Map<String, Object> row = webApplicationContext.getBean(JdbcTemplate.class).queryForMap(
+                "select autoapprove, resource_ids, additional_information from oauth_client_details where client_id = ? and identity_zone_id = 'uaa'",
+                clientId);
+        assertThat(row).containsEntry("autoapprove", expectedStoredApproval).containsEntry("resource_ids", "none");
+        assertThat(JsonUtils.readValueAsMap((String) row.get("additional_information")))
+                .doesNotContainKeys("autoapprove", "resource_ids");
+    }
+
+    private JsonNode listClientWithoutDuplicateKeys(String clientId) throws Exception {
+        String response = mockMvc.perform(get("/oauth/clients")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .param("filter", "client_id eq \"" + clientId + "\"")
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode resources = JsonMapper.builder()
+                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .build()
+                .readTree(response)
+                .path("resources");
+        assertThat(resources.size()).isEqualTo(1);
+        JsonNode client = resources.get(0);
+        assertThat(client.path("client_id").asString()).isEqualTo(clientId);
+        return client;
     }
 
     @ParameterizedTest

@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Collections;
 
@@ -46,7 +47,7 @@ class ScimUserEndpointsStatusTests {
     @BeforeEach
     void setUp() {
         endpoints = new ScimUserEndpoints(identityZoneManager, null, scimUserProvisioning,
-                null, null, Collections.emptyMap(), null, null, null, null, null, null, null, false, 500);
+                null, null, Collections.emptyMap(), null, null, null, null, null, null, new TransactionTemplate(), false, 500);
         endpoints.setApplicationEventPublisher(publisher);
         user = new ScimUser(USER_ID, "user@example.com", "Given", "Family");
         user.setZoneId(ZONE_ID);

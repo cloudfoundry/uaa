@@ -973,7 +973,7 @@ _Response Fields_
 # Introspect Token
 
 <aside class="notice">
-  New in UAA 74.2.0: `/introspect` will now accept a client_credentials access_token with `uaa.resource` scope
+  New in UAA 74.2.0: `/introspect` will now accept a client_credentials access_token with `uaa.resource` authority
 </aside>
 
 Introspect token endpoint is [RFC-7662](https://tools.ietf.org/html/rfc7662) compliant. Active flag is responsible for showing the validity of the token and not the HTTP status code.
@@ -3100,6 +3100,49 @@ _Request Headers_
 _Response Fields_
 
 <%= render('RateLimitingStatusEndpointDocs/getRateLimitingStatus/response-fields.md') %>
+
+## Cryptography Bill of Materials
+
+`GET /cbom` returns a CycloneDX 1.7 JSON inventory for the UAA. Enable the endpoint with
+`uaa.cbom.enabled: true`. It is disabled by default.
+
+Send a bearer token issued by the default identity zone with the `uaa.admin` scope in the
+`Authorization` header. Call the default-zone endpoint even when inspecting other zones.
+Each successful read produces a `CryptoInventoryRead` audit event.
+
+<%= render('CbomEndpointDocs/getCbom/curl-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-response.md') %>
+
+### Request Headers
+
+<%= render('CbomEndpointDocs/getCbom/request-headers.md') %>
+
+### Response Headers
+
+<%= render('CbomEndpointDocs/getCbom/response-headers.md') %>
+
+### Response Fields
+
+<%= render('CbomEndpointDocs/getCbom/response-fields.md') %>
+
+Cryptographic components carry `cryptoProperties` describing an algorithm, certificate, or key metadata.
+Key properties such as `uaa:usage` and `uaa:zone-id` identify where UAA uses a key.
+Follow `uaa:usage-algorithm-ref` to the algorithm component's `bom-ref` when the usage algorithm is known.
+A certificate's `relatedCryptographicAssets` links to its signature algorithm and subject public key.
+The CBOM reports metadata and excludes raw key values.
+
+### Error Responses
+
+| Status | Condition |
+| --- | --- |
+| `401 Unauthorized` | A valid bearer token for the request's zone is missing. |
+| `403 Forbidden` | The token lacks the required default-zone authority. |
+| `404 Not Found` | An authorized request reaches the endpoint while disabled or after a switch to another zone. |
+| `406 Not Acceptable` | The request accepts only an unsupported CycloneDX version. |
+
+<%= render('CbomEndpointDocs/unauthorized/http-response.md') %>
+<%= render('CbomEndpointDocs/forbidden/http-response.md') %>
 
 ## Passcode
 

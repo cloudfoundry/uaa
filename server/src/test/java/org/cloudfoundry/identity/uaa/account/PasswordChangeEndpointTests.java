@@ -25,6 +25,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -33,6 +34,9 @@ import static org.mockito.Mockito.when;
 
 @WithDatabaseContext
 class PasswordChangeEndpointTests {
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     private ScimUser joel;
     private ScimUser dale;
@@ -52,7 +56,7 @@ class PasswordChangeEndpointTests {
                 namedJdbcTemplate,
                 new JdbcPagingListFactory(namedJdbcTemplate, LimitSqlAdapterFactory.getLimitSqlAdapter()),
                 passwordEncoder, mockIdentityZoneManager, new JdbcIdentityZoneProvisioning(jdbcTemplate),
-                new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true);
+                new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true, transactionTemplate);
 
         final RandomValueStringGenerator generator = new RandomValueStringGenerator();
 

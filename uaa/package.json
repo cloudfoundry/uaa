@@ -13,8 +13,8 @@
   "author": "CloudFoundry",
   "license": "Apache-2.0",
   "dependencies": {
-    "jasmine": "^7.0.0",
-    "jasmine-core": "7.0.2"
+    "jasmine": "^7.1.0",
+    "jasmine-core": "7.1.0"
   },
   "overrides": {
     "jasmine": {

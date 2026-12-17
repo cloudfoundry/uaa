@@ -28,6 +28,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
   - [LDAP](#ldap)
   - [Encryption](#encryption)
   - [Rate Limiting](#rate-limiting)
+  - [Cryptography Bill of Materials](#cryptography-bill-of-materials)
   - [REST Template (HTTP Client)](#rest-template-http-client)
   - [Tracing (Brave/Zipkin)](#tracing-bravezipkin)
   - [Health & Shutdown](#health--shutdown)
@@ -129,6 +130,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#clientmaxcount) `clientMaxCount` | `500`| Max clients returned by list endpoint|
 | [↪](#uaamtlsenabled) `uaa.mtls.enabled` | `false`| Enables RFC 8705 mutual-TLS client authentication|
 | [↪](#uaamtlstrust_bundles) `uaa.mtls.trust_bundles` | `{}` | Named mTLS CA bundles for the default identity zone |
+| [↪](#uaamtlsresource_policies) `uaa.mtls.resource_policies` | `{}` | Named mTLS allowed-resource policies for the default identity zone |
 
 ### Password Policy
 
@@ -289,6 +291,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 |----------|---------|-------------|
 | [↪](#ldapprofilefile) `ldap.profile.file` | —| LDAP profile configuration file|
 | [↪](#ldapbaseurl) `ldap.base.url` | —| LDAP server URL|
+| [↪](#comsunjndildapconnecttimeout) `com.sun.jndi.ldap.connect.timeout` | `180000` | Initial LDAP connection timeout in milliseconds |
 | [↪](#ldapbaseuserdn) `ldap.base.userDn` | —| LDAP bind DN|
 | [↪](#ldapbasepassword) `ldap.base.password` | —| LDAP bind password|
 | [↪](#ldapbasesearchbase) `ldap.base.searchBase` | —| LDAP search base DN|
@@ -318,6 +321,12 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#ratelimitloggingoption) `ratelimit.loggingOption` | `OnlyLimited`| Rate-limit logging mode|
 | [↪](#ratelimitcredentialid) `ratelimit.credentialID` | —| Regex for credential extraction|
 | [↪](#ratelimitlimitermappings) `ratelimit.limiterMappings` | `[]`| Rate-limit rules|
+
+### Cryptography Bill of Materials
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| [↪](#uaacbomenabled) `uaa.cbom.enabled` | `false`| Serve the CBOM to platform operators at `GET /cbom`|
 
 ### REST Template (HTTP Client)
 
@@ -1427,6 +1436,57 @@ An authenticated client administrator can list names through `GET /oauth/mtls/tr
 not returned. See [Named CA trust bundles](UAA-Client-Authentication.md#named-ca-trust-bundles).
 
 **Related Properties:** `uaa.mtls.enabled`
+
+[Back to table](#oauth-clients--users)
+
+---
+
+### `uaa.mtls.resource_policies`
+
+**Default:** `{}`
+**Type:** `Map<String, { allowed_resources: List<String> }>`
+**Source:** `Binder` in
+[configuration wiring](../server/src/main/java/org/cloudfoundry/identity/uaa/SpringServletXmlBeansConfiguration.java)
+
+Defines named RFC 8707 allowed-resource policies for mTLS clients in the default UAA identity
+zone. Policy names are case-sensitive and follow the trust-bundle name rules: 1 to 128 letters,
+digits, dots, underscores, or hyphens, starting with a letter or digit. Each
+`allowed_resources` list must be non-empty. Every entry must be an absolute URI without a
+fragment.
+Use quoted bracket notation for YAML policy names containing dots or underscores, for example
+`"[prod.federation]"`, to preserve the literal name during Spring Boot map binding.
+
+```yaml
+uaa:
+  mtls:
+    resource_policies:
+      cf-workload-federation:
+        allowed_resources:
+          - https://sts.amazonaws.com
+          - api://AzureADTokenExchange
+      "[prod.federation]":
+        allowed_resources:
+          - https://sts.amazonaws.com
+```
+
+Clients select a policy with `tls-client-auth-allowed-resources-ref`. The reference is mutually
+exclusive with both `tls-client-auth-allowed-resources` and `tls-client-auth-aud-templates`.
+Unknown or blank references are rejected during client create, update, and `oauth.clients`
+bootstrap.
+
+UAA resolves the policy from the client's current identity zone on every token request. Updating
+the list therefore affects subsequent requests without rewriting client registrations. Removing
+a resource denies new requests for it; removing the referenced policy fails explicit resource
+requests closed as `invalid_target`. Existing tokens are not changed. No lookup falls back to
+another zone.
+
+Other zones configure the equivalent `config.mtls.resourcePolicies` map through the
+identity-zone API, with `allowedResources` as the nested list property. Default-zone YAML is
+reapplied at startup. A startup that changes the policies records an
+`MtlsResourcePoliciesModified` audit event, as an identity-zone API change does; see
+[auditing](UAA-Client-Authentication.md#auditing-resource-requests-and-policy-changes).
+
+**Related Properties:** `uaa.mtls.enabled`, `uaa.mtls.trust_bundles`
 
 [Back to table](#oauth-clients--users)
 
@@ -2995,6 +3055,24 @@ LDAP server URL (e.g. `ldap://localhost:389/` or `ldaps://ldap.example.com:636/`
 
 ---
 
+### `com.sun.jndi.ldap.connect.timeout`
+
+**Default:** `180000` (3 minutes)
+**Source:** JVM system property
+**Type:** Positive integer (milliseconds)
+
+UAA passes this value to JNDI for every LDAP identity provider. JNDI uses it for the
+TCP connection with `ldap://` and for the initial LDAP bind response. On OpenJDK 25 and 27,
+the LDAP provider also applies it as the socket read timeout for the initial `ldaps://` TLS
+handshake. The operating system controls LDAPS TCP connection timing. StartTLS negotiates separately.
+
+For example, start UAA with `-Dcom.sun.jndi.ldap.connect.timeout=10000` to use
+a 10-second timeout.
+
+[Back to table](#ldap)
+
+---
+
 ### `ldap.base.userDn`
 
 **Default:** — (not set)
@@ -3284,6 +3362,22 @@ ratelimit:
 ```
 
 [Back to table](#rate-limiting)
+
+---
+
+### `uaa.cbom.enabled`
+
+**Default:** `false`
+**Source:** [`UaaProperties.Cbom`](../server/src/main/java/org/cloudfoundry/identity/uaa/UaaProperties.java)
+**Type:** `boolean`
+
+When `true`, `GET /cbom` returns a Cryptography Bill of Materials (CycloneDX 1.7, ECMA-424) for this UAA.
+It includes metadata about token signing keys, SAML keys and certificates, inline client JWT verification
+keys, and the algorithms they use. Send a default-zone `uaa.admin` bearer token in the `Authorization` header.
+UAA audits each successful read. See
+[UAA-CBOM.md](UAA-CBOM.md).
+
+[Back to table](#cryptography-bill-of-materials)
 
 ---
 

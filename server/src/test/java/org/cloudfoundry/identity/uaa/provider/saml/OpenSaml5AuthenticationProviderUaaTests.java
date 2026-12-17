@@ -68,6 +68,7 @@ import org.springframework.security.saml2.provider.service.authentication.Saml2A
 import org.springframework.security.saml2.provider.service.registration.Saml2MessageBinding;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.context.request.ServletWebRequest;
@@ -105,6 +106,9 @@ import static org.mockito.Mockito.when;
 
 @WithDatabaseContext
 class OpenSaml5AuthenticationProviderUaaTests {
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     private static final String SAML_USER = "saml.user";
     private static final String SAML_ADMIN = "saml.admin";
@@ -200,7 +204,7 @@ class OpenSaml5AuthenticationProviderUaaTests {
                 new JdbcPagingListFactory(namedJdbcTemplate, limitSqlAdapter), passwordEncoder,
                 new IdentityZoneManagerImpl(), new JdbcIdentityZoneProvisioning(jdbcTemplate),
                 new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(),
-                true);
+                true, transactionTemplate);
 
         uaaSamlUser = groupProvisioning.create(
                 new ScimGroup(null, UAA_SAML_USER, IdentityZone.getUaaZoneId()),
@@ -223,7 +227,7 @@ class OpenSaml5AuthenticationProviderUaaTests {
                 aliasHandler,
                 userProvisioning,
                 identityZoneManager,
-                null, // not required since alias is disabled
+                new TransactionTemplate(), // not required since alias is disabled
                 false
         );
         ScimUserBootstrap bootstrap = new ScimUserBootstrap(
