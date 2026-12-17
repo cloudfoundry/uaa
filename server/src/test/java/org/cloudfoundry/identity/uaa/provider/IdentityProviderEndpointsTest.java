@@ -65,6 +65,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
 import static org.mockito.Mockito.when;
 import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 
@@ -487,6 +490,43 @@ class IdentityProviderEndpointsTest {
         assertThat(oidc.getConfig()).isInstanceOf(AbstractExternalOAuthIdentityProviderDefinition.class);
         assertThat(oidc.getConfig().getRelyingPartySecret()).isNull();
         assertThat(oidc.getConfig().getAuthMethod()).isEqualTo(ClientAuthentication.CLIENT_SECRET_BASIC);
+    }
+
+    @Test
+    void retrievesFullListWithoutPaginationParameters() throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers"))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityProviderProvisioning).retrieveAll(false, IdentityZone.getUaaZoneId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"count=", "startIndex=", "startIndex=&count="})
+    void retrievesDefaultPageForEmptyPaginationParameters(String query) throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers?" + query))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityProviderProvisioning).retrievePage(false, IdentityZone.getUaaZoneId(), 0, 100);
+    }
+
+    @Test
+    void retrievesRequestedProviderPageWithDefaults() throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers").param("active_only", "true")
+                        .param("startIndex", "8").param("count", ""))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityProviderProvisioning).retrievePage(true, IdentityZone.getUaaZoneId(), 7, 100);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"startIndex=0&count=10", "count=501", "originKey=uaa&count=", "count=invalid"})
+    void rejectsInvalidProviderPagination(String query) throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers?" + query))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

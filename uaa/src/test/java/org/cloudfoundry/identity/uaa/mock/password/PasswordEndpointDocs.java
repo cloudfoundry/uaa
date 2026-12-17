@@ -22,6 +22,7 @@ import static org.springframework.restdocs.payload.PayloadDocumentation.fieldWit
 import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
 import static org.springframework.restdocs.request.RequestDocumentation.queryParameters;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class PasswordEndpointDocs extends EndpointDocs {
 
@@ -49,12 +50,13 @@ class PasswordEndpointDocs extends EndpointDocs {
         );
 
         Snippet queryParameters = queryParameters(
+                parameterWithName("access_token").optional(null).type(STRING).description("Legacy bearer token with the scope `oauth.login` present, or zone-admin authority. Required if the `Authorization` bearer header is absent; prefer the header because this parameter is deprecated. For both `/password_resets` and `/password_change` (including trailing-slash forms), requests using only this parameter must also send the `X-Uaa-Csrf` cookie (`__Host-X-Uaa-Csrf` over HTTPS) and its matching value in the `X-CSRF-TOKEN` header or `X-Uaa-Csrf` parameter; missing or mismatched CSRF tokens return HTTP 403.").optional(),
                 parameterWithName("client_id").optional(null).type(STRING).description("Optional client_id "),
                 parameterWithName("redirect_uri").optional(null).type(STRING).description("Optional redirect_uri to be used if the `/reset_password` flow is completed.")
         );
 
         Snippet requestHeaders = requestHeaders(
-                headerWithName("Authorization").required().description("Bearer token with the scope `oauth.login` present."),
+                headerWithName("Authorization").optional(null).description("Bearer token with the scope `oauth.login` present, or zone-admin authority. Required unless the legacy `access_token` parameter is supplied. Explicit bearer headers do not require a CSRF token."),
                 headerWithName(IdentityZoneSwitchingFilter.HEADER).optional(null).description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a zone_id."),
                 headerWithName(IdentityZoneSwitchingFilter.SUBDOMAIN_HEADER).optional(null).description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a subdomain.")
         );
@@ -68,6 +70,7 @@ class PasswordEndpointDocs extends EndpointDocs {
                 .accept(APPLICATION_JSON);
 
         mockMvc.perform(post)
+                .andExpect(status().isCreated())
                 .andDo(document("{ClassName}/{methodName}", preprocessResponse(prettyPrint()), requestHeaders, queryParameters, responseFields));
 
     }
