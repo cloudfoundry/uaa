@@ -2074,7 +2074,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Content-Type: application/json' -d example@email.com
+        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d example@email.com
 
 
 ``POST /password_change``
@@ -2118,7 +2118,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
+        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
 
 
 Change Email Flow:

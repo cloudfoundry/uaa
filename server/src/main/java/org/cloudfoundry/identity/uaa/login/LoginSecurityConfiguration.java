@@ -14,6 +14,7 @@ import org.cloudfoundry.identity.uaa.authentication.manager.ScopeAuthenticationF
 import org.cloudfoundry.identity.uaa.codestore.ExpiringCodeStore;
 import org.cloudfoundry.identity.uaa.invitations.InvitationsAuthenticationTrustResolver;
 import org.cloudfoundry.identity.uaa.oauth.UaaTokenServices;
+import org.cloudfoundry.identity.uaa.oauth.common.OAuth2AccessToken;
 import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2RequestFactory;
 import org.cloudfoundry.identity.uaa.oauth.provider.authentication.OAuth2AuthenticationManager;
 import org.cloudfoundry.identity.uaa.oauth.provider.authentication.OAuth2AuthenticationProcessingFilter;
@@ -34,6 +35,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.support.ResourcePropertySource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.lang.Nullable;
@@ -63,9 +65,11 @@ import org.springframework.security.web.csrf.CsrfLogoutHandler;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.session.DisableEncodeUrlFilter;
+import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -251,7 +255,10 @@ class LoginSecurityConfiguration {
 
     @Bean
     @Order(FilterChainOrder.LOGIN_PASSWORD)
-    UaaFilterChain password(HttpSecurity http) throws Exception {
+    UaaFilterChain password(
+            HttpSecurity http,
+            CookieBasedCsrfTokenRepository csrfTokenRepository
+    ) throws Exception {
         // TODO: remove
         var emptyAuthenticationManager = new ProviderManager(new AuthenticationManagerBeanDefinitionParser.NullAuthenticationProvider());
 
@@ -266,10 +273,14 @@ class LoginSecurityConfiguration {
                 .authenticationManager(emptyAuthenticationManager)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(oauth2ResourceFilter(null), AbstractPreAuthenticatedProcessingFilter.class)
-                .csrf(csrf -> csrf
-                        .csrfTokenRepository(cookieBasedCsrfTokenRepository)
-                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
-                )
+                .csrf(csrf -> {
+                    csrf.csrfTokenRepository(csrfTokenRepository);
+                    csrf.csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler());
+                    csrf.ignoringRequestMatchers(request -> Collections.list(request.getHeaders(HttpHeaders.AUTHORIZATION))
+                            .stream().anyMatch(authorization ->
+                                    StringUtils.startsWithIgnoreCase(authorization, OAuth2AccessToken.BEARER_TYPE)
+                                            && StringUtils.hasText(authorization.substring(OAuth2AccessToken.BEARER_TYPE.length()))));
+                })
                 .anonymous(AnonymousConfigurer::disable)
                 .exceptionHandling(exception -> {
                     exception.authenticationEntryPoint(oauthAuthenticationEntryPoint);
