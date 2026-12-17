@@ -165,8 +165,8 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                 parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string.").optional(),
                 parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all.").optional(),
                 parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin. Combining this with either pagination parameter returns HTTP 400.").optional(),
-                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Supplying either pagination parameter enables paging in origin-key and ID order. Values below 1 or non-integers return HTTP 400.").optional(),
-                parameterWithName("count").optional("100").type(NUMBER).description("Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.").optional()
+                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Either pagination parameter enables paging in origin-key and ID order, even when its value is empty. An omitted or empty startIndex defaults to 1. Omit both pagination parameters to retrieve the full list. Values below 1 or non-integers return HTTP 400.").optional(),
+                parameterWithName("count").optional("100").type(NUMBER).description("An omitted or empty count defaults to 100 once paging is enabled. Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.").optional()
         );
 
     private String adminToken;

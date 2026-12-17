@@ -1244,6 +1244,11 @@ Request             ``GET /identity-providers/{id}`` (returns a single provider)
 Header              ``X-Identity-Zone-Id`` (if using zones.<id>.admin scope against default UAA zone)
 Scopes Required     ``zones.<zone id>.admin`` or ``idps.read``
 Request Parameters  active_only (optional parameter for /identity-providers). Set to true to retrieve only active Identity Providers
+                    startIndex (optional). One-based index of the first provider. Defaults to 1 if omitted or empty when pagination is enabled.
+                    count (optional). Number of providers to return, from 1 to 500. Defaults to 100 if omitted or empty when pagination is enabled.
+
+                    Including either pagination parameter enables pagination, even when its value is empty. Omit both to return the full list.
+                    Invalid pagination values or combining pagination with a nonempty originKey return HTTP 400.
 Response body       *example* ::
 
                      HTTP/1.1 200 OK

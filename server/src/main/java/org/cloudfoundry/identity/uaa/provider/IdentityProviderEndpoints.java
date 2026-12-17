@@ -13,6 +13,7 @@
  */
 package org.cloudfoundry.identity.uaa.provider;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.cloudfoundry.identity.uaa.alias.EntityAliasFailedException;
 import org.cloudfoundry.identity.uaa.audit.event.EntityDeletedEvent;
 import org.cloudfoundry.identity.uaa.authentication.manager.DynamicLdapAuthenticationManager;
@@ -292,7 +293,7 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
     }
 
     public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(String activeOnly, boolean rawConfig, String originKey) {
-        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, null, null);
+        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, null, null, false);
     }
 
     @GetMapping({"/", ""})
@@ -301,8 +302,15 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
             @RequestParam(required = false, defaultValue = "false") boolean rawConfig,
             @RequestParam(required = false, defaultValue = "") String originKey,
             @RequestParam(required = false) Integer startIndex,
-            @RequestParam(required = false) Integer count) {
-        boolean paged = startIndex != null || count != null;
+            @RequestParam(required = false) Integer count,
+            HttpServletRequest request) {
+        var parameters = request.getParameterMap();
+        boolean paged = parameters.containsKey("startIndex") || parameters.containsKey("count");
+        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, startIndex, count, paged);
+    }
+
+    private ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
+            String activeOnly, boolean rawConfig, String originKey, Integer startIndex, Integer count, boolean paged) {
         int first = startIndex == null ? 1 : startIndex;
         int size = count == null ? 100 : count;
         boolean byOrigin = UaaStringUtils.isNotEmpty(originKey);

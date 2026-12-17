@@ -19,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -61,6 +62,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
 import static org.mockito.Mockito.when;
 import static org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY;
 
@@ -297,7 +301,7 @@ class IdentityProviderEndpointsTest {
     void retrieve_all_providers_redacts_data() {
         when(mockIdentityProviderProvisioning.retrieveAll(anyBoolean(), anyString()))
                 .thenReturn(Arrays.asList(getLdapDefinition(), getExternalOAuthProvider()));
-        ResponseEntity<List<IdentityProvider>> ldapList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "", null, null);
+        ResponseEntity<List<IdentityProvider>> ldapList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "");
         assertThat(ldapList).isNotNull();
         assertThat(ldapList.getBody()).isNotNull();
         assertThat(ldapList.getBody()).hasSize(2);
@@ -318,7 +322,7 @@ class IdentityProviderEndpointsTest {
     void retrieve_by_origin_providers_redacts_data() {
         when(mockIdentityProviderProvisioning.retrieveByOrigin(anyString(), anyString()))
                 .thenReturn(getExternalOAuthProvider());
-        ResponseEntity<List<IdentityProvider>> puppyList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "puppy", null, null);
+        ResponseEntity<List<IdentityProvider>> puppyList = identityProviderEndpoints.retrieveIdentityProviders("false", true, "puppy");
         assertThat(puppyList).isNotNull();
         assertThat(puppyList.getBody()).isNotNull();
         assertThat(puppyList.getBody()).hasSize(1);
@@ -331,24 +335,40 @@ class IdentityProviderEndpointsTest {
     }
 
     @Test
-    void retrievesRequestedProviderPageWithDefaults() {
-        String zoneId = IdentityZone.getUaaZoneId();
-        when(mockIdentityProviderProvisioning.retrievePage(true, zoneId, 7, 100)).thenReturn(List.of());
+    void retrievesFullListWithoutPaginationParameters() throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers"))
+                .andExpect(status().isOk());
 
-        var response = identityProviderEndpoints.retrieveIdentityProviders("true", false, "", 8, null);
+        verify(mockIdentityProviderProvisioning).retrieveAll(false, IdentityZone.getUaaZoneId());
+    }
 
-        assertThat(response.getBody()).isEmpty();
-        verify(mockIdentityProviderProvisioning).retrievePage(true, zoneId, 7, 100);
+    @ParameterizedTest
+    @ValueSource(strings = {"count=", "startIndex=", "startIndex=&count="})
+    void retrievesDefaultPageForEmptyPaginationParameters(String query) throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers?" + query))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityProviderProvisioning).retrievePage(false, IdentityZone.getUaaZoneId(), 0, 100);
     }
 
     @Test
-    void rejectsInvalidProviderPagination() {
-        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "", 0, 10)
-                .getStatusCode().value()).isEqualTo(400);
-        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "", null, 501)
-                .getStatusCode().value()).isEqualTo(400);
-        assertThat(identityProviderEndpoints.retrieveIdentityProviders("false", false, "uaa", null, 10)
-                .getStatusCode().value()).isEqualTo(400);
+    void retrievesRequestedProviderPageWithDefaults() throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers").param("active_only", "true")
+                        .param("startIndex", "8").param("count", ""))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityProviderProvisioning).retrievePage(true, IdentityZone.getUaaZoneId(), 7, 100);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"startIndex=0&count=10", "count=501", "originKey=uaa&count=", "count=invalid"})
+    void rejectsInvalidProviderPagination(String query) throws Exception {
+        standaloneSetup(identityProviderEndpoints).build()
+                .perform(get("/identity-providers?" + query))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
