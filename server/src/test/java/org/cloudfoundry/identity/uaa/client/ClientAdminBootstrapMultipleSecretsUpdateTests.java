@@ -2,6 +2,7 @@ package org.cloudfoundry.identity.uaa.client;
 
 import org.cloudfoundry.identity.uaa.annotations.WithDatabaseContext;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.cloudfoundry.identity.uaa.util.beans.BackwardsCompatibleDelegatingPasswordEncoder;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
@@ -9,6 +10,8 @@ import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -18,7 +21,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -76,5 +81,39 @@ class ClientAdminBootstrapMultipleSecretsUpdateTests {
         ClientAdminBootstrapTests.doSimpleTest(ClientAdminBootstrapTests.createClientMap("foo"), localAdminBootstrap, localJdbcClientDetailsService, clients);
         assertThat(details.getClientSecret()).as("Secret database field expected to have a space, since we have 2 secrets.").contains(" ");
         assertThat(encoder.matches("bar", details.getClientSecret().split(" ")[0])).as("First secret should match bar").isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"replacement,second,1,1", "second,first,0,1", "second,first,1,0", "first,replacement,0,0"})
+    void bootstrapRotationPreservesRetainedSecretMetadata(String first, String second, int retainedIndex, int originalIndex) {
+        PasswordEncoder encoder = new BackwardsCompatibleDelegatingPasswordEncoder(new BCryptPasswordEncoder(4));
+        IdentityZoneManager zoneManager = mock(IdentityZoneManager.class);
+        MultitenantJdbcClientDetailsService service = new MultitenantJdbcClientDetailsService(namedJdbcTemplate, zoneManager, encoder);
+        String clientId = UUID.randomUUID().toString();
+        String zoneId = IdentityZone.getUaaZoneId();
+        Map<String, Object> config = new HashMap<>(Map.of(
+                "authorized-grant-types", "client_credentials", "secret", List.of("first", "second")));
+        clients.put(clientId, config);
+        ClientAdminBootstrap bootstrap = new ClientAdminBootstrap(encoder, service,
+                new JdbcClientMetadataProvisioning(service, jdbcTemplate), true, clients,
+                Collections.emptySet(), Collections.emptySet(), jdbcTemplate, Collections.emptySet());
+
+        try {
+            bootstrap.afterPropertiesSet();
+            List<ClientSecretMetadata> before = service.getClientSecretMetadata(clientId, zoneId);
+            config.put("secret", List.of(first, second));
+            bootstrap.afterPropertiesSet();
+
+            List<ClientSecretMetadata> after = service.getClientSecretMetadata(clientId, zoneId);
+            assertThat(after).hasSize(2);
+            assertThat(after.get(retainedIndex)).isEqualTo(before.get(originalIndex));
+            String[] hashes = service.loadClientByClientId(clientId, zoneId).getClientSecret().split(" ");
+            assertThat(encoder.matches(first, hashes[0])).isTrue();
+            assertThat(encoder.matches(second, hashes[1])).isTrue();
+            bootstrap.afterPropertiesSet();
+            assertThat(service.getClientSecretMetadata(clientId, zoneId)).isEqualTo(after);
+        } finally {
+            service.removeClientDetails(clientId, zoneId);
+        }
     }
 }

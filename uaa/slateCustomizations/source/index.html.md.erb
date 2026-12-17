@@ -2784,7 +2784,35 @@ _Response Fields_
 
 <%= render('ClientAdminEndpointDocs/deleteClient/response-fields.md') %>
 
+## Read Secret Metadata
+
+Returns one entry per active secret, in rotation order, or an empty array when the client has no secret.
+The first entry is removed by a secret change with `changeMode: DELETE`.
+No plaintext secrets or password hashes are returned. Metadata is read-only and maintained by UAA.
+Unknown clients return 404; insufficient scope returns 403. A concurrent rotation can change the state after a read.
+If concurrent updates prevent legacy metadata initialization after five attempts, the endpoint returns 409; retry the request.
+
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/curl-request.md') %>
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/http-response.md') %>
+
+_Path Parameters_
+
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/path-parameters.md') %>
+
+_Request Headers_
+
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/request-headers.md') %>
+
+_Response Fields_
+
+<%= render('ClientAdminEndpointDocs/retrieveClientSecretMetadata/response-fields.md') %>
+
 ## Change Secret
+
+Secret creation, addition, replacement and deletion also maintain the read-only secret metadata.
+Retained secrets keep their identifiers and activation times. Reapplying an active secret preserves its metadata.
+Concurrent changes are retried against the current secret state; persistent conflicts return 409 without a partial write.
 
 <%= render('ClientAdminEndpointDocs/changeClientSecret/curl-request.md') %>
 <%= render('ClientAdminEndpointDocs/changeClientSecret/http-request.md') %>
