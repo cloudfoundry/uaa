@@ -15,8 +15,12 @@
 
 package org.cloudfoundry.identity.uaa.web;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.Authentication;
@@ -28,6 +32,7 @@ import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 import jakarta.servlet.http.HttpSession;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.web.UaaSavedRequestAwareAuthenticationSuccessHandler.FORM_REDIRECT_PARAMETER;
@@ -44,13 +49,20 @@ class UaaSavedRequestAwareAuthenticationSuccessHandlerTests {
 
     @BeforeEach
     void setUp() {
+        IdentityZoneHolder.set(IdentityZone.getUaa());
         request = new MockHttpServletRequest();
         handler = new UaaSavedRequestAwareAuthenticationSuccessHandler();
+    }
+
+    @AfterEach
+    void tearDown() {
+        IdentityZoneHolder.clear();
     }
 
     @Test
     void allow_url_override() {
         String overrideUrl = "https://test.com";
+        IdentityZoneHolder.get().getConfig().getLinks().getLogout().setWhitelist(List.of(overrideUrl));
         request.setAttribute(URI_OVERRIDE_ATTRIBUTE, overrideUrl);
         assertThat(handler.determineTargetUrl(request, new MockHttpServletResponse())).isEqualTo(overrideUrl);
     }
@@ -59,6 +71,7 @@ class UaaSavedRequestAwareAuthenticationSuccessHandlerTests {
     void form_parameter_is_overridden() {
         request.setParameter(FORM_REDIRECT_PARAMETER, "https://test.com");
         String overrideUrl = "https://override.test.com";
+        IdentityZoneHolder.get().getConfig().getLinks().getLogout().setWhitelist(List.of(overrideUrl));
         request.setAttribute(URI_OVERRIDE_ATTRIBUTE, overrideUrl);
         assertThat(handler.determineTargetUrl(request, new MockHttpServletResponse())).isEqualTo(overrideUrl);
     }
@@ -77,6 +90,70 @@ class UaaSavedRequestAwareAuthenticationSuccessHandlerTests {
 
         request.setParameter(FORM_REDIRECT_PARAMETER, redirectUri);
         assertThat(handler.determineTargetUrl(request, new MockHttpServletResponse())).isEqualTo("/");
+    }
+
+    @ParameterizedTest
+    @MethodSource("redirectAllowlists")
+    void unlistedOverrideUsesDefaultTarget(List<String> whitelist) throws Exception {
+        IdentityZoneHolder.get().getConfig().getLinks().getLogout().setWhitelist(whitelist);
+        request.setAttribute(URI_OVERRIDE_ATTRIBUTE, "https://attacker.example/phishing");
+        request.setContextPath("/uaa");
+        handler.setDefaultTargetUrl("/home");
+        var response = new MockHttpServletResponse();
+
+        handler.onAuthenticationSuccess(request, response, mock(Authentication.class));
+
+        assertThat(response.getRedirectedUrl()).isEqualTo("/uaa/home");
+    }
+
+    private static Stream<List<String>> redirectAllowlists() {
+        return Stream.of(null, List.of(), List.of("https://trusted.example.com/**"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://trusted.example.com.attacker.io/phishing",
+            "https://trusted.example.com@attacker.io/phishing",
+            "https://attacker.io?trusted.example.com",
+            "https://attacker.io#trusted.example.com"
+    })
+    void overrideCannotBypassHostValidation(String redirectUri) throws Exception {
+        IdentityZoneHolder.get().getConfig().getLinks().getLogout().setWhitelist(List.of("https://*.example.com/**"));
+        request.setAttribute(URI_OVERRIDE_ATTRIBUTE, redirectUri);
+        request.setParameter(Saml2ParameterNames.RELAY_STATE, "opaque-state");
+        var response = new MockHttpServletResponse();
+
+        handler.onAuthenticationSuccess(request, response, mock(Authentication.class));
+
+        assertThat(response.getRedirectedUrl()).isEqualTo("/");
+    }
+
+    @Test
+    void overrideUsesCurrentZoneAllowlist() throws Exception {
+        String redirectUri = "https://trusted.example.com/callback";
+        IdentityZoneHolder.get().getConfig().getLinks().getLogout().setWhitelist(List.of(redirectUri));
+        request.setAttribute(URI_OVERRIDE_ATTRIBUTE, redirectUri);
+
+        IdentityZone zone = new IdentityZone();
+        zone.setId("other-zone");
+        IdentityZoneHolder.set(zone);
+        var response = new MockHttpServletResponse();
+
+        handler.onAuthenticationSuccess(request, response, mock(Authentication.class));
+
+        assertThat(response.getRedirectedUrl()).isEqualTo("/");
+    }
+
+    @Test
+    void unlistedOverrideIsRejectedWhenSavedRequestIsDiscarded() throws Exception {
+        request.getSession().setAttribute(SPRING_SECURITY_SAVED_REQUEST, mock(SavedRequest.class));
+        request.setAttribute(URI_OVERRIDE_ATTRIBUTE, "https://attacker.example/phishing");
+        handler.setAlwaysUseDefaultTargetUrl(true);
+        var response = new MockHttpServletResponse();
+
+        handler.onAuthenticationSuccess(request, response, mock(Authentication.class));
+
+        assertThat(response.getRedirectedUrl()).isEqualTo("/");
     }
 
     @Test
