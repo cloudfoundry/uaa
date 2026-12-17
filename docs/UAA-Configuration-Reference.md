@@ -2307,6 +2307,8 @@ and these fetches connect directly without JVM-configured HTTP proxies so that U
 Neither `caCertificates` nor `skipSslValidation` bypasses these restrictions. Private-network providers must expose
 publicly reachable discovery/JWKS endpoints, or configure endpoints explicitly and use an inline `tokenKey` instead.
 Development/integration servers can enable [`rest.template.allowLoopback`](#resttemplateallowloopback) for local fixtures.
+Discovery cache entries are isolated by HTTP transport: unrestricted SAML fetches or transports with different
+DNS/TLS policies cannot supply cached content to guarded OIDC discovery requests.
 
 [Back to table](#login--branding)
 

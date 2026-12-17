@@ -68,7 +68,7 @@ class OidcMetadataFetcherTest {
         IdpOutboundTrustCache trustCache = mock(IdpOutboundTrustCache.class);
         when(trustCache.resolveSafeRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any()))
                 .thenReturn(restTemplate);
-        metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate, restTemplate,
+        metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate,
                 trustCache, RestTemplateConfig.createDefaults());
         definition = new OIDCIdentityProviderDefinition();
     }
@@ -515,7 +515,7 @@ class OidcMetadataFetcherTest {
 
         @BeforeEach
         void setup() throws MalformedURLException {
-            metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate, restTemplate,
+            metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate,
                     new IdpOutboundTrustCache(), RestTemplateConfig.createDefaults(), nanos::get);
             definition.setTokenKeyUrl(URI.create("http://token_keys").toURL());
         }
@@ -601,7 +601,7 @@ class OidcMetadataFetcherTest {
             trustCache = mock(IdpOutboundTrustCache.class);
             when(trustCache.resolveSafeRestTemplate(any(), any(), anyBoolean(), anyInt(), anyInt(), any(), any()))
                     .thenReturn(restTemplate);
-            metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, restTemplate, restTemplate, trustCache, RestTemplateConfig.createDefaults());
+            metadataDiscoverer = new OidcMetadataFetcher(urlContentCache, restTemplate, trustCache, RestTemplateConfig.createDefaults());
             definition.setDiscoveryUrl(URI.create("http://discovery.url").toURL());
             definition.setCaCertificates(List.of("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"));
         }

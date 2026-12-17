@@ -7,6 +7,7 @@ import org.cloudfoundry.identity.uaa.cache.StaleUrlCache;
 import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.impl.config.RestTemplateConfig;
 import org.cloudfoundry.identity.uaa.provider.OIDCIdentityProviderDefinition;
+import org.cloudfoundry.identity.uaa.provider.saml.FixedHttpMetaDataProvider;
 import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.test.network.NetworkTestUtils;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
@@ -14,6 +15,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.Arguments;
@@ -22,11 +25,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.ClassPathResource;
 
 import java.net.URI;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.Security;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -35,10 +42,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class OidcMetadataFetcherSsrfTest {
 
     private HttpServer server;
     private OidcMetadataFetcher fetcher;
+    private StaleUrlCache contentCache;
     private final AtomicInteger hits = new AtomicInteger();
     private final AtomicLong nanos = new AtomicLong();
 
@@ -59,18 +68,24 @@ class OidcMetadataFetcherSsrfTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
+        contentCache = new StaleUrlCache(Duration.ofMinutes(2), new TimeServiceImpl(), 10, Ticker.systemTicker());
         configureFetcher(false);
     }
 
     private void configureFetcher(boolean allowLoopback) {
+        configureFetcher(allowLoopback, 0);
+    }
+
+    private void configureFetcher(boolean allowLoopback, int maxKeepAlive) {
         if (fetcher != null) {
             fetcher.destroy();
         }
         RestTemplateConfig config = RestTemplateConfig.createDefaults();
         config.allowLoopback = allowLoopback;
+        config.maxKeepAlive = maxKeepAlive;
         fetcher = new OidcMetadataFetcher(
-                new StaleUrlCache(Duration.ofMinutes(2), new TimeServiceImpl(), 10, Ticker.systemTicker()),
-                config.trustingRestTemplate(), config.nonTrustingRestTemplate(), config.safeRestTemplate(),
+                contentCache,
+                config.safeRestTemplate(),
                 new IdpOutboundTrustCache(), config, nanos::get);
     }
 
@@ -114,6 +129,81 @@ class OidcMetadataFetcherSsrfTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"default", "skip", "custom"})
+    void metadataAndJwks_useConfiguredTimeoutForEveryTrustMode(String trust) throws Exception {
+        RestTemplateConfig config = RestTemplateConfig.createDefaults();
+        config.allowLoopback = true;
+        config.timeout = 200;
+        fetcher.destroy();
+        fetcher = new OidcMetadataFetcher(contentCache, config.safeRestTemplate(), new IdpOutboundTrustCache(), config);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+        server.createContext("/slow", exchange -> {
+            try {
+                releaseResponse.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        URI uri = uriFor("localhost").resolve("/slow");
+        OIDCIdentityProviderDefinition definition = definitionFor(trust);
+        definition.setDiscoveryUrl(uri.toURL());
+        definition.setTokenKeyUrl(uri.toURL());
+        ClientJwtConfiguration client = new ClientJwtConfiguration(uri.toString(), null);
+        long start = System.nanoTime();
+
+        try {
+            assertThatThrownBy(() -> fetcher.fetchMetadataAndUpdateDefinition(definition))
+                    .hasRootCauseInstanceOf(SocketTimeoutException.class);
+            assertThatThrownBy(() -> fetcher.fetchWebKeySet(definition))
+                    .hasRootCauseInstanceOf(SocketTimeoutException.class);
+            assertThatThrownBy(() -> fetcher.fetchWebKeySet(client))
+                    .hasRootCauseInstanceOf(SocketTimeoutException.class);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+        } finally {
+            releaseResponse.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "skip", "custom"})
+    void discovery_doesNotReuseUnrestrictedSamlCacheEntry(String trust) throws Exception {
+        String uri = uriFor("localhost").resolve("/discovery").toString();
+        RestTemplateConfig config = RestTemplateConfig.createDefaults();
+        FixedHttpMetaDataProvider samlProvider = new FixedHttpMetaDataProvider(
+                config.trustingRestTemplate(), config.nonTrustingRestTemplate(), contentCache);
+        assertThat(samlProvider.fetchMetadata(uri, false, List.of(), "saml-idp")).isNotEmpty();
+        assertThat(hits).hasValue(1);
+        OIDCIdentityProviderDefinition definition = definitionFor(trust);
+        definition.setDiscoveryUrl(URI.create(uri).toURL());
+
+        assertThatThrownBy(() -> fetcher.fetchMetadataAndUpdateDefinition(definition))
+                .hasRootCauseInstanceOf(UnknownHostException.class);
+        assertThat(definition.getIssuer()).isNull();
+        assertThat(hits).hasValue(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "skip"})
+    void discovery_doesNotReuseCacheEntryFromLoopbackEnabledTransport(String trust) throws Exception {
+        configureFetcher(true);
+        OIDCIdentityProviderDefinition allowed = definitionFor(trust);
+        allowed.setDiscoveryUrl(uriFor("localhost").resolve("/discovery").toURL());
+        fetcher.fetchMetadataAndUpdateDefinition(allowed);
+        assertThat(allowed.getIssuer()).isEqualTo("http://localhost");
+        assertThat(contentCache.size()).isOne();
+        configureFetcher(false);
+        OIDCIdentityProviderDefinition blocked = definitionFor(trust);
+        blocked.setDiscoveryUrl(allowed.getDiscoveryUrl());
+
+        assertThatThrownBy(() -> fetcher.fetchMetadataAndUpdateDefinition(blocked))
+                .hasRootCauseInstanceOf(UnknownHostException.class);
+        assertThat(blocked.getIssuer()).isNull();
+        assertThat(hits).hasValue(1);
+    }
+
+    @ParameterizedTest
     @MethodSource("privateTargets")
     void metadataAndJwks_blockPrivateAndMetadataAddresses(String host, String trust, boolean allowLoopback) throws Exception {
         configureFetcher(allowLoopback);
@@ -134,6 +224,39 @@ class OidcMetadataFetcherSsrfTest {
                         "[::ffff:c0a8:101]")
                 .flatMap(host -> Stream.of("default", "skip", "custom")
                         .flatMap(trust -> Stream.of(false, true).map(allow -> Arguments.of(host, trust, allow))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"http,default", "http,skip", "http,custom", "https,default", "https,skip", "https,custom"})
+    void metadataAndJwks_blockPrivateTargetsEvenWithSystemProxy(String scheme, String trust) throws Exception {
+        String hostProperty = scheme + ".proxyHost";
+        String portProperty = scheme + ".proxyPort";
+        String originalHost = System.getProperty(hostProperty);
+        String originalPort = System.getProperty(portProperty);
+        String originalNonProxyHosts = System.getProperty("http.nonProxyHosts");
+        try {
+            System.setProperty(hostProperty, "localhost");
+            System.setProperty(portProperty, String.valueOf(server.getAddress().getPort()));
+            System.setProperty("http.nonProxyHosts", "");
+            configureFetcher(false);
+            URI target = URI.create(scheme + "://169.254.169.254/jwks");
+            OIDCIdentityProviderDefinition definition = definitionFor(trust);
+            definition.setDiscoveryUrl(target.toURL());
+            definition.setTokenKeyUrl(target.toURL());
+            ClientJwtConfiguration client = new ClientJwtConfiguration(target.toString(), null);
+
+            assertThatThrownBy(() -> fetcher.fetchMetadataAndUpdateDefinition(definition))
+                    .hasRootCauseInstanceOf(UnknownHostException.class);
+            assertThatThrownBy(() -> fetcher.fetchWebKeySet(definition))
+                    .hasRootCauseInstanceOf(UnknownHostException.class);
+            assertThatThrownBy(() -> fetcher.fetchWebKeySet(client))
+                    .hasRootCauseInstanceOf(UnknownHostException.class);
+            assertThat(hits).hasValue(0);
+        } finally {
+            restoreProperty(hostProperty, originalHost);
+            restoreProperty(portProperty, originalPort);
+            restoreProperty("http.nonProxyHosts", originalNonProxyHosts);
+        }
     }
 
     @Nested
@@ -201,6 +324,55 @@ class OidcMetadataFetcherSsrfTest {
             }
 
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(hits).hasValue(2));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"client,0", "client,60000", "default,0", "default,60000",
+                "skip,0", "skip,60000", "custom,0", "custom,60000"})
+        void backgroundRefresh_rejectsRedirectAndRetainsLastGoodKeys(String trust, int maxKeepAlive) throws Exception {
+            configureFetcher(true, maxKeepAlive);
+            AtomicBoolean redirect = new AtomicBoolean();
+            AtomicInteger refreshHits = new AtomicInteger();
+            server.createContext("/refresh", exchange -> {
+                refreshHits.incrementAndGet();
+                if (redirect.get()) {
+                    exchange.getResponseHeaders().add("Location", uriFor("127.0.0.1").toString());
+                    exchange.sendResponseHeaders(302, -1);
+                } else {
+                    byte[] body = "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"original\",\"n\":\"AQAB\",\"e\":\"AQAB\"}]}"
+                            .getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                exchange.close();
+            });
+            URI uri = uriFor("localhost").resolve("/refresh");
+            OIDCIdentityProviderDefinition definition = definitionFor(trust);
+            definition.setTokenKeyUrl(uri.toURL());
+            definition.setCacheJwks(true);
+            ClientJwtConfiguration client = new ClientJwtConfiguration(uri.toString(), null);
+            var original = "client".equals(trust) ? fetcher.fetchWebKeySet(client) : fetcher.fetchWebKeySet(definition);
+            assertThat(original.getKeys().getFirst().getKid()).isEqualTo("original");
+            redirect.set(true);
+            nanos.addAndGet(Duration.ofMinutes(11).toNanos());
+
+            assertThat("client".equals(trust) ? fetcher.fetchWebKeySet(client) : fetcher.fetchWebKeySet(definition))
+                    .isSameAs(original);
+            ThreadPoolExecutor executor = (ThreadPoolExecutor) fetcher.jwksRefreshExecutor();
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(refreshHits).hasValue(2));
+            await().atMost(Duration.ofSeconds(5))
+                    .until(() -> executor.getActiveCount() == 0 && executor.getQueue().isEmpty());
+            assertThat("client".equals(trust) ? fetcher.fetchWebKeySet(client) : fetcher.fetchWebKeySet(definition))
+                    .isSameAs(original);
+            assertThat(hits).hasValue(0);
+        }
+    }
+
+    private static void restoreProperty(String name, String value) {
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
         }
     }
 

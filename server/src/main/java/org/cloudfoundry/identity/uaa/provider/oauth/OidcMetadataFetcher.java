@@ -72,36 +72,19 @@ public class OidcMetadataFetcher implements DisposableBean {
         return executor;
     }
 
+    /**
+     * The guarded default transport and the custom-CA/skip-validation transports must use the same policy.
+     * Supply the {@code restTemplateConfig} used to create {@code safeRestTemplate} explicitly.
+     */
     public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate
-    ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, RestTemplateConfig.createDefaults().safeRestTemplate());
-    }
-
-    public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
-            RestTemplate safeRestTemplate
-    ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, safeRestTemplate,
-                new IdpOutboundTrustCache(), RestTemplateConfig.createDefaults());
-    }
-
-    public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
             RestTemplate safeRestTemplate,
             IdpOutboundTrustCache trustCache,
             RestTemplateConfig restTemplateConfig
     ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, safeRestTemplate, trustCache,
-                restTemplateConfig, Ticker.systemTicker());
+        this(contentCache, safeRestTemplate, trustCache, restTemplateConfig, Ticker.systemTicker());
     }
 
     OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
             RestTemplate safeRestTemplate,
             IdpOutboundTrustCache trustCache,
             RestTemplateConfig restTemplateConfig,
@@ -296,10 +279,7 @@ public class OidcMetadataFetcher implements DisposableBean {
     private OidcMetadata fetchMetadata(OIDCIdentityProviderDefinition definition) throws OidcMetadataFetchingException {
         String uri = definition.getDiscoveryUrl().toString();
         RestTemplate restTemplate = resolveRestTemplate(definition);
-        // A per-IdP merged-trust RestTemplate can't safely share contentCache's entries with other
-        // IdPs/zones that happen to point at the same discoveryUrl but a different trust config --
-        // contentCache keys purely on the URL, not on which RestTemplate fetched it -- so bypass the
-        // cache entirely whenever caCertificates is in play.
+        // Keep custom-CA discovery uncached so each fetch validates against the current trust configuration.
         byte[] rawContents = hasCustomTrust(definition)
                 ? getResponseWithLimit(uri, restTemplate, restTemplate.acceptHeaderRequestCallback(byte[].class), MAX_DISCOVERY_RESPONSE_SIZE, false)
                 : contentCache.getUrlContent(uri, restTemplate, MAX_DISCOVERY_RESPONSE_SIZE);

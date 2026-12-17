@@ -25,9 +25,8 @@ import org.apache.hc.client5.http.impl.NoopUserTokenHandler;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
-import org.apache.hc.client5.http.socket.ConnectionSocketFactory;
-import org.apache.hc.client5.http.socket.PlainConnectionSocketFactory;
 import org.apache.hc.client5.http.ssl.DefaultHostnameVerifier;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.SSLConnectionSocketFactory;
@@ -36,8 +35,6 @@ import org.apache.hc.core5.http.HeaderElement;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.HttpResponse;
-import org.apache.hc.core5.http.config.Registry;
-import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.apache.hc.core5.http.io.SocketConfig;
 import org.apache.hc.core5.http.message.BasicHeaderElementIterator;
 import org.apache.hc.core5.http.protocol.HttpContext;
@@ -148,7 +145,7 @@ public abstract class UaaHttpRequestUtils {
         return getClientBuilder(skipSslValidation, config, null);
     }
 
-    private static HttpClientBuilder getClientBuilder(boolean skipSslValidation, HttpClientConfig config,
+    static HttpClientBuilder getClientBuilder(boolean skipSslValidation, HttpClientConfig config,
             DnsResolver dnsResolver) {
         HttpClientBuilder builder = newClientBuilder(dnsResolver != null);
         PoolingHttpClientConnectionManager cm;
@@ -158,17 +155,9 @@ public abstract class UaaHttpRequestUtils {
             final String[] supportedCipherSuites = split(System.getProperty("https.cipherSuites"));
             HostnameVerifier hostnameVerifierCopy = new NoopHostnameVerifier();
             SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(sslContext, supportedProtocols, supportedCipherSuites, hostnameVerifierCopy);
-            Registry<ConnectionSocketFactory> socketFactoryRegistry = RegistryBuilder.<ConnectionSocketFactory>create()
-                    .register("https", sslSocketFactory)
-                    .register("http", PlainConnectionSocketFactory.getSocketFactory())
-                    .build();
-            cm = newConnectionManager(socketFactoryRegistry, dnsResolver);
+            cm = newConnectionManager(sslSocketFactory, dnsResolver);
         } else {
-            cm = dnsResolver != null ? newConnectionManager(
-                    RegistryBuilder.<ConnectionSocketFactory>create()
-                            .register("https", SSLConnectionSocketFactory.getSocketFactory())
-                            .register("http", PlainConnectionSocketFactory.getSocketFactory())
-                            .build(), dnsResolver) : new PoolingHttpClientConnectionManager();
+            cm = newConnectionManager(SSLConnectionSocketFactory.getSocketFactory(), dnsResolver);
         }
         return configureConnectionManager(builder, cm, config);
     }
@@ -182,26 +171,22 @@ public abstract class UaaHttpRequestUtils {
         return getClientBuilder(sslContext, config, null);
     }
 
-    private static HttpClientBuilder getClientBuilder(SSLContext sslContext, HttpClientConfig config,
+    static HttpClientBuilder getClientBuilder(SSLContext sslContext, HttpClientConfig config,
             DnsResolver dnsResolver) {
         HttpClientBuilder builder = newClientBuilder(dnsResolver != null);
         final String[] supportedProtocols = split(System.getProperty("https.protocols"));
         final String[] supportedCipherSuites = split(System.getProperty("https.cipherSuites"));
         SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(sslContext, supportedProtocols, supportedCipherSuites, new DefaultHostnameVerifier());
-        Registry<ConnectionSocketFactory> socketFactoryRegistry = RegistryBuilder.<ConnectionSocketFactory>create()
-                .register("https", sslSocketFactory)
-                .register("http", PlainConnectionSocketFactory.getSocketFactory())
-                .build();
-        PoolingHttpClientConnectionManager cm = newConnectionManager(socketFactoryRegistry, dnsResolver);
+        PoolingHttpClientConnectionManager cm = newConnectionManager(sslSocketFactory, dnsResolver);
         return configureConnectionManager(builder, cm, config);
     }
 
     private static PoolingHttpClientConnectionManager newConnectionManager(
-            Registry<ConnectionSocketFactory> socketFactoryRegistry, DnsResolver dnsResolver) {
-        return dnsResolver != null
-                ? new PoolingHttpClientConnectionManager(socketFactoryRegistry, null, null, null, null,
-                        dnsResolver, null)
-                : new PoolingHttpClientConnectionManager(socketFactoryRegistry);
+            SSLConnectionSocketFactory sslSocketFactory, DnsResolver dnsResolver) {
+        return PoolingHttpClientConnectionManagerBuilder.create()
+                .setSSLSocketFactory(sslSocketFactory)
+                .setDnsResolver(dnsResolver)
+                .build();
     }
 
     private static HttpClientBuilder newClientBuilder(boolean blockPrivateNetworks) {

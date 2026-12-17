@@ -15,6 +15,7 @@ import org.cloudfoundry.identity.uaa.cache.StaleUrlCache;
 import org.cloudfoundry.identity.uaa.cache.UrlContentCache;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.impl.config.RestTemplateConfig;
+import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoBuilder;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoService;
@@ -165,6 +166,7 @@ class ExternalOAuthAuthenticationManagerIT {
             -----END RSA PRIVATE KEY-----""";
 
     private MockRestServiceServer mockUaaServer;
+    private MockRestServiceServer mockMetadataServer;
     private ExternalOAuthAuthenticationManager externalOAuthAuthenticationManager;
     private UrlContentCache urlContentCache;
     private IdentityProviderProvisioning provisioning;
@@ -191,6 +193,7 @@ class ExternalOAuthAuthenticationManagerIT {
         RestTemplateConfig restTemplateConfig = RestTemplateConfig.createDefaults();
         RestTemplate nonTrustingRestTemplate = restTemplateConfig.nonTrustingRestTemplate();
         RestTemplate trustingRestTemplate = restTemplateConfig.trustingRestTemplate();
+        RestTemplate safeRestTemplate = restTemplateConfig.safeRestTemplate();
         SecurityContextHolder.clearContext();
         IdentityZoneHolder.clear();
         String keyName = "testKey";
@@ -221,9 +224,7 @@ class ExternalOAuthAuthenticationManagerIT {
         urlContentCache = spy(new StaleUrlCache(Duration.ofMinutes(2), new TimeServiceImpl(), 10, Ticker.systemTicker()));
         OidcMetadataFetcher oidcMetadataFetcher = new OidcMetadataFetcher(
                 urlContentCache,
-                trustingRestTemplate,
-                nonTrustingRestTemplate,
-                nonTrustingRestTemplate
+                safeRestTemplate, new IdpOutboundTrustCache(), restTemplateConfig
         );
         externalOAuthProviderConfigurator = spy(
                 new ExternalOAuthProviderConfigurator(
@@ -278,6 +279,7 @@ class ExternalOAuthAuthenticationManagerIT {
         config.setExternalGroupsWhitelist(Collections.singletonList("*"));
 
         mockUaaServer = MockRestServiceServer.createServer(nonTrustingRestTemplate);
+        mockMetadataServer = MockRestServiceServer.createServer(safeRestTemplate);
     }
 
     @Test
@@ -641,7 +643,7 @@ class ExternalOAuthAuthenticationManagerIT {
         discoveryContent.put("jwks_uri", "http://localhost/token_keys");
         discoveryContent.put("issuer", "http://localhost/issuer");
 
-        mockUaaServer.expect(requestTo("http://some.discovery.url"))
+        mockMetadataServer.expect(requestTo("http://some.discovery.url"))
                 .andRespond(withStatus(OK).contentType(APPLICATION_JSON).body(JsonUtils.writeValueAsBytes(discoveryContent)));
 
         IdentityProvider<OIDCIdentityProviderDefinition> identityProvider = getProvider();
@@ -652,6 +654,7 @@ class ExternalOAuthAuthenticationManagerIT {
         externalOAuthAuthenticationManager.authenticate(xCodeToken);
         verify(externalOAuthProviderConfigurator, atLeast(1)).overlay(config);
         mockUaaServer.verify();
+        mockMetadataServer.verify();
 
     }
 
@@ -906,6 +909,7 @@ class ExternalOAuthAuthenticationManagerIT {
         addTheUserOnAuth();
         externalOAuthAuthenticationManager.authenticate(xCodeToken);
         mockUaaServer.verify();
+        mockMetadataServer.verify();
     }
 
     @Test
@@ -1116,7 +1120,7 @@ class ExternalOAuthAuthenticationManagerIT {
         String response = JsonUtils.writeValueAsString(verificationKeyResponse);
 
         mockToken();
-        mockUaaServer.expect(requestTo("http://localhost/token_key"))
+        mockMetadataServer.expect(requestTo("http://localhost/token_key"))
                 .andExpect(header("Authorization", "Basic " + new String(Base64.getEncoder().encode("identity:identitysecret".getBytes()))))
                 .andExpect(header("Accept", "application/json,application/jwk-set+json"))
                 .andRespond(withStatus(OK).contentType(APPLICATION_JSON).body(response));
@@ -1136,6 +1140,7 @@ class ExternalOAuthAuthenticationManagerIT {
 
         userDatabase.addUser(existingShadowUser);
         externalOAuthAuthenticationManager.authenticate(xCodeToken);
+        mockMetadataServer.verify();
     }
 
     @Test
@@ -1447,7 +1452,7 @@ class ExternalOAuthAuthenticationManagerIT {
         config.setTokenKey(null);
         config.setTokenKeyUrl(new URL(keyUrl));
         mockToken();
-        mockUaaServer.expect(requestTo(keyUrl))
+        mockMetadataServer.expect(requestTo(keyUrl))
                 .andExpect(header("Authorization", "Basic " + new String(Base64.getEncoder().encode("identity:identitysecret".getBytes()))))
                 .andExpect(header("Accept", "application/json,application/jwk-set+json"))
                 .andRespond(withStatus(OK).contentType(APPLICATION_JSON).body(response));

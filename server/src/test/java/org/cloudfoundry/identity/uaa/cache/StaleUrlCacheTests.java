@@ -132,6 +132,22 @@ class StaleUrlCacheTests {
     }
 
     @Test
+    void getUrlContent_differentTransports_doNotShareEntries() {
+        remote.respond(HttpStatus.OK, content1);
+        StubClientHttpRequestFactory otherRemote = new StubClientHttpRequestFactory().respond(HttpStatus.OK, content2);
+        RestTemplate otherTemplate = new RestTemplate(otherRemote);
+
+        assertThat(cache.getUrlContent(URL, restTemplate)).isEqualTo(content1);
+        assertThat(cache.getUrlContent(URL, otherTemplate)).isEqualTo(content2);
+        assertThat(cache.getUrlContent(URL, restTemplate)).isEqualTo(content1);
+        assertThat(cache.getUrlContent(URL, otherTemplate)).isEqualTo(content2);
+
+        assertThat(remote.requests()).hasSize(1);
+        assertThat(otherRemote.requests()).hasSize(1);
+        assertThat(cache.size()).isEqualTo(2);
+    }
+
+    @Test
     void entry_refreshes_after_time() {
         lenient().when(mockTimeService.getCurrentTimeMillis()).thenAnswer(_ -> System.currentTimeMillis());
         remote.respond(HttpStatus.OK, content1).respond(HttpStatus.OK, content2).respond(HttpStatus.OK, content3);
@@ -264,6 +280,10 @@ class StaleUrlCacheTests {
                 .isNotEqualTo(null)
                 .isNotEqualTo(URL);
         assertThat(new StaleUrlCache.UriRequest(URL, restTemplate, HttpMethod.GET, responseEntity)).isEqualTo(uriRequest);
+        assertThat(new StaleUrlCache.UriRequest(URL, new RestTemplate(), HttpMethod.GET, responseEntity))
+                .isNotEqualTo(uriRequest);
+        assertThat(new StaleUrlCache.UriRequest(URL, restTemplate, HttpMethod.GET, responseEntity).hashCode())
+                .isEqualTo(uriRequest.hashCode());
         assertThat(new StaleUrlCache.UriRequest(URL, restTemplate, HttpMethod.GET, responseEntity, 1))
                 .isEqualTo(new StaleUrlCache.UriRequest(URL, restTemplate, HttpMethod.GET, null, 1))
                 .isNotEqualTo(uriRequest);
