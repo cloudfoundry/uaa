@@ -110,7 +110,9 @@ public class IdpOutboundTrustCache {
 
     private RestTemplate getOrBuildRestTemplate(String identityKey, TrustInputs inputs, SSLContext sslContext,
             int connectTimeout, int readTimeout, RestTemplateConfig restTemplateConfig, boolean blockPrivateNetworks) {
-        return restTemplates.asMap().compute(new RestTemplateKey(identityKey, blockPrivateNetworks), (key, existing) ->
+        RestTemplateKey templateKey = new RestTemplateKey(identityKey, blockPrivateNetworks,
+                blockPrivateNetworks && restTemplateConfig.allowLoopback);
+        return restTemplates.asMap().compute(templateKey, (key, existing) ->
                         (existing != null && existing.inputs().equals(inputs))
                                 ? existing
                                 : new CachedRestTemplate(inputs, new RestTemplate(createRequestFactory(inputs, sslContext,
@@ -195,6 +197,6 @@ public class IdpOutboundTrustCache {
     private record CachedRestTemplate(TrustInputs inputs, RestTemplate restTemplate) {
     }
 
-    private record RestTemplateKey(String identityKey, boolean blockPrivateNetworks) {
+    private record RestTemplateKey(String identityKey, boolean blockPrivateNetworks, boolean allowLoopback) {
     }
 }

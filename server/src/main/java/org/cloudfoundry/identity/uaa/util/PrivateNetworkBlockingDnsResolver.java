@@ -11,21 +11,30 @@ import java.util.Arrays;
  * DNS resolver that delegates to the system resolver and then rejects any address
  * that falls in a private, loopback, link-local, or cloud-metadata range.
  *
- * Used as the DnsResolver for the RestTemplate that fetches client jwks_uri content,
- * providing defense-in-depth against DNS rebinding after jwks_uri validation.
+ * Used for OIDC discovery and client/IdP JWKS fetches, including background refreshes.
+ * Development servers may explicitly allow loopback addresses while retaining all other checks.
  */
 public class PrivateNetworkBlockingDnsResolver implements DnsResolver {
 
-    public static final PrivateNetworkBlockingDnsResolver INSTANCE = new PrivateNetworkBlockingDnsResolver();
+    public static final PrivateNetworkBlockingDnsResolver INSTANCE = new PrivateNetworkBlockingDnsResolver(false);
 
-    private static final DnsResolver DELEGATE = SystemDefaultDnsResolver.INSTANCE;
+    private final DnsResolver delegate;
+    private final boolean allowLoopback;
 
-    private PrivateNetworkBlockingDnsResolver() {}
+    public PrivateNetworkBlockingDnsResolver(boolean allowLoopback) {
+        this(SystemDefaultDnsResolver.INSTANCE, allowLoopback);
+    }
+
+    PrivateNetworkBlockingDnsResolver(DnsResolver delegate, boolean allowLoopback) {
+        this.delegate = delegate;
+        this.allowLoopback = allowLoopback;
+    }
 
     @Override
     public InetAddress[] resolve(String host) throws UnknownHostException {
-        InetAddress[] addresses = DELEGATE.resolve(host);
+        InetAddress[] addresses = delegate.resolve(host);
         InetAddress blocked = Arrays.stream(addresses)
+                .filter(address -> !allowLoopback || !address.isLoopbackAddress())
                 .filter(PrivateNetworkGuard::isBlocked)
                 .findFirst()
                 .orElse(null);
@@ -38,6 +47,6 @@ public class PrivateNetworkBlockingDnsResolver implements DnsResolver {
 
     @Override
     public String resolveCanonicalHostname(String host) throws UnknownHostException {
-        return DELEGATE.resolveCanonicalHostname(host);
+        return delegate.resolveCanonicalHostname(host);
     }
 }

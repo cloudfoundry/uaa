@@ -615,7 +615,9 @@ document are subject to these limits:
 
 * JWKS and OIDC discovery fetches reject private, loopback (including `localhost`), link-local, cloud-metadata,
   multicast, unspecified, IPv6 unique-local, and carrier-grade NAT addresses. All resolved addresses are checked
-  when connecting, including during background refreshes. Legacy localhost URIs may still be stored but cannot be fetched.
+  when connecting, including during background refreshes. Localhost fetches require the development/test-only
+  [`rest.template.allowLoopback`](UAA-Configuration-Reference.md#resttemplateallowloopback) opt-in (default `false`),
+  enabled in `scripts/boot/uaa.yml`. It exempts only loopback IP addresses from these checks.
 * Redirects are not followed. These fetches connect directly rather than through JVM-configured HTTP proxies, which
   could otherwise bypass UAA's target-address checks. Use publicly reachable endpoints or configure inline `jwks`
   (or an identity provider's `tokenKey`) for keys that cannot be fetched safely.

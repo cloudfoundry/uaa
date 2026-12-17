@@ -54,7 +54,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.fail;
-import static org.mockito.Mockito.mockStatic;
 import static org.cloudfoundry.identity.uaa.util.UaaHttpRequestUtils.createRequestFactory;
 import static org.springframework.http.HttpStatus.OK;
 
@@ -380,18 +379,13 @@ class UaaHttpRequestUtilsTest {
         @ParameterizedTest
         @ValueSource(strings = {"skip", "custom"})
         void safeTransport_preservesConfiguredTlsTrust(String trust) {
-            // Permit only the local fixture for this TLS test; the SSRF tests exercise the real address guard.
-            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
-                assertThat(safeTemplate(trust).getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
-            }
+            assertThat(safeTemplate(trust).getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
         }
 
         @Test
         void safeTransport_withDefaultTrust_rejectsUntrustedChain() {
-            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
-                assertThatThrownBy(() -> safeTemplate("default").getForEntity(chainedUrl, String.class))
-                        .hasCauseInstanceOf(SSLHandshakeException.class);
-            }
+            assertThatThrownBy(() -> safeTemplate("default").getForEntity(chainedUrl, String.class))
+                    .hasCauseInstanceOf(SSLHandshakeException.class);
         }
 
         @ParameterizedTest
@@ -402,18 +396,16 @@ class UaaHttpRequestUtilsTest {
                 exchange.sendResponseHeaders(302, -1);
                 exchange.close();
             });
-            // Isolate redirect handling from address blocking so a followed redirect cannot fail the test by accident.
-            try (var ignored = mockStatic(PrivateNetworkGuard.class)) {
-                var response = safeTemplate(trust).getForEntity(
-                        "http://localhost:" + httpServer.getAddress().getPort() + "/redirect", String.class);
+            var response = safeTemplate(trust).getForEntity(
+                    "http://localhost:" + httpServer.getAddress().getPort() + "/redirect", String.class);
 
-                assertThat(response.getStatusCode().value()).isEqualTo(302);
-                assertThat(httpResponseHandler.wasInvoked()).isFalse();
-            }
+            assertThat(response.getStatusCode().value()).isEqualTo(302);
+            assertThat(httpResponseHandler.wasInvoked()).isFalse();
         }
 
         private RestTemplate safeTemplate(String trust) {
             RestTemplateConfig config = RestTemplateConfig.createDefaults();
+            config.allowLoopback = true;
             return new IdpOutboundTrustCache().resolveSafeRestTemplate("test-idp",
                     "custom".equals(trust) ? List.of(pem(chained.rootCertificate())) : List.of(),
                     "skip".equals(trust), 10_000, 10_000, config, config.safeRestTemplate());

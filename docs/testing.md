@@ -10,6 +10,26 @@ There are two types of tests:
 - Integration tests, which launch the UAA application and run web-based tests the running app. Those can be run with
   `./gradlew integrationTest`
 
+### Local OIDC discovery and JWKS fixtures
+
+OIDC discovery and client/IdP JWKS fetches block loopback addresses by default. The development/integration-server
+configuration in `scripts/boot/uaa.yml` explicitly sets `rest.template.allowLoopback: true`, allowing local endpoints
+used by OIDC login, JWT bearer grants, and private-key JWT client authentication. Both the embedded Boot and standalone
+Tomcat integration runners load this configuration, as does `./gradlew run`.
+
+For an external integration server using a different configuration directory, set this property in that server's
+`uaa.yml` and restart it:
+
+```yaml
+rest:
+  template:
+    allowLoopback: true
+```
+
+Keep the default `false` in production. The opt-in permits only resolved loopback addresses, including local zone aliases;
+other private networks and metadata addresses remain blocked. Redirects remain disabled and TLS validation is independent.
+See the [configuration reference](UAA-Configuration-Reference.md#resttemplateallowloopback).
+
 ### Isolated regex regression tests
 
 `TlsClientAuthenticationTest.zeroWidthRepetitionCannotKeepATokenWorkerBusy` runs claim extraction in a separate JVM

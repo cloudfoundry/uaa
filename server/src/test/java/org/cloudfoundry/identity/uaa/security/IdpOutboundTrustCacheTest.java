@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.client.RestTemplate;
 
 import javax.net.ssl.SSLContext;
@@ -117,6 +118,20 @@ class IdpOutboundTrustCacheTest {
             RestTemplate first = resolveSafe(List.of(testCaCertificatePem), false);
 
             assertThat(resolveSafe(List.of(otherTestCaCertificatePem), false)).isNotSameAs(first);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void loopbackPolicy_neverSharesTransport(boolean skipSslValidation) {
+            List<String> certificates = List.of(testCaCertificatePem);
+            restTemplateConfig.allowLoopback = true;
+            RestTemplate development = resolveSafe(certificates, skipSslValidation);
+            restTemplateConfig.allowLoopback = false;
+            RestTemplate production = resolveSafe(certificates, skipSslValidation);
+
+            assertThat(production).isNotSameAs(development);
+            assertThatThrownBy(() -> production.getForObject("http://127.0.0.1/jwks", String.class))
+                    .hasRootCauseInstanceOf(java.net.UnknownHostException.class);
         }
 
         @Test
