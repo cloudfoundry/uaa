@@ -2033,6 +2033,8 @@ Reset Password Flow:
 
 For both endpoints, including their trailing-slash forms, the ``Authorization`` bearer header is optional only when the deprecated ``access_token`` parameter is supplied. Explicit bearer headers do not require a CSRF token. Requests using only ``access_token`` must also send the ``X-Uaa-Csrf`` cookie (``__Host-X-Uaa-Csrf`` over HTTPS) and its matching value in the ``X-CSRF-TOKEN`` header or ``X-Uaa-Csrf`` parameter; missing or mismatched CSRF tokens return HTTP 403. Both endpoints also accept zone-admin authority.
 
+The bearer-header exemption relies on explicit, stateless token authentication: browsers do not automatically attach bearer tokens as they do session cookies. A login session alone does not authorize these endpoints, and an invalid bearer token does not fall back to a valid ``access_token`` parameter or session. CORS permission is separate from authentication; the default CORS policy permits cross-origin bearer requests without credentials, but a successful preflight neither authenticates a request nor exempts parameter-based requests from CSRF protection.
+
 ``POST /password_resets``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 

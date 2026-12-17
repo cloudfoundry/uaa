@@ -10,6 +10,24 @@ There are two types of tests:
 - Integration tests, which launch the UAA application and run web-based tests the running app. Those can be run with
   `./gradlew integrationTest`
 
+### Password endpoint security over HTTP
+
+`PasswordResetEndpointIntegrationTests` exercises `/password_resets` and `/password_change` through the running
+servlet container, including trailing slashes. It covers HTTP header parsing (legacy, duplicate, empty, and invalid
+bearer headers), query/form `access_token` parsing, double-submit CSRF tokens, and authenticated login-session cookies.
+It also verifies CORS preflights and actual cross-origin requests under the default `scripts/boot/` CORS policy,
+including simple POST requests that browsers can send without a preflight.
+
+```bash
+./gradlew :cloudfoundry-identity-uaa:integrationTest \
+  --tests 'org.cloudfoundry.identity.uaa.integration.PasswordResetEndpointIntegrationTests' --no-daemon
+```
+
+These HTTP-level checks complement the MockMvc security tests. Deployment verification should exercise the same
+requests through the deployed proxy and its configured CORS policy, especially duplicate or combined Authorization
+headers and the HTTPS `__Host-X-Uaa-Csrf` cookie. The security boundary is explicit bearer-token validation, not
+an assumption that CORS blocks every cross-origin request.
+
 ### Isolated regex regression tests
 
 `TlsClientAuthenticationTest.zeroWidthRepetitionCannotKeepATokenWorkerBusy` runs claim extraction in a separate JVM
