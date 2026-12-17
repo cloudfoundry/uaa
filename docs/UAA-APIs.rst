@@ -2031,17 +2031,20 @@ Reset Password Flow:
 1. Retrieve verification ``code`` from ``/password_resets`` endpoint.
 2. Include ``code`` and ``new_password`` in body of call to ``/password_change`` endpoint to complete the password reset.
 
+For both endpoints, including their trailing-slash forms, the ``Authorization`` bearer header is optional only when the deprecated ``access_token`` parameter is supplied. Explicit bearer headers do not require a CSRF token. Requests using only ``access_token`` must also send the ``X-Uaa-Csrf`` cookie (``__Host-X-Uaa-Csrf`` over HTTPS) and its matching value in the ``X-CSRF-TOKEN`` header or ``X-Uaa-Csrf`` parameter; missing or mismatched CSRF tokens return HTTP 403. Both endpoints also accept zone-admin authority.
+
 ``POST /password_resets``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 * Request: ``POST /password_resets``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
 
 * Request Parameters::
 
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
         client_id; the id of the client requesting the password reset (optional)
         redirect_uri; the eventual URI that will be redirected after the user finishes resetting their password (optional)
                       the redirect_uri whitelist that can be set per client accepts wildcards, and matches against this redirect_uri using Ant-style path pattern matching (as per <http://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/util/AntPathMatcher.html>)
@@ -2082,9 +2085,13 @@ Reset Password Flow:
 
 * Request: ``POST /password_change``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
+
+* Request Parameters::
+
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
 
 * Request Body::
 
