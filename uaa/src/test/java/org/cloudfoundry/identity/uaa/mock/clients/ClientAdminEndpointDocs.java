@@ -272,6 +272,23 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
     }
 
     @Test
+    void retrieveClientSecretMetadata() throws Exception {
+        ClientDetails client = JsonUtils.readValue(createClientHelper().andReturn().getResponse().getContentAsString(), UaaClientDetails.class);
+        mockMvc.perform(get("/oauth/clients/{client_id}/secret", client.getClientId())
+                        .header("Authorization", "Bearer " + clientAdminToken)
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andDo(document("{ClassName}/{methodName}", preprocessResponse(prettyPrint()),
+                        pathParameters(parameterWithName("client_id").required().description(clientIdDescription)),
+                        requestHeaders(
+                                headerWithName("Authorization").description("Bearer token containing `clients.read`, `clients.admin`, or zone/UAA admin authority."),
+                                IDENTITY_ZONE_ID_HEADER, IDENTITY_ZONE_SUBDOMAIN_HEADER),
+                        responseFields(
+                                fieldWithPath("[].id").type(STRING).description("Opaque, read-only identifier of an active secret. Stable while the secret remains active; not usable for authentication or as a delete selector."),
+                                fieldWithPath("[].activated_at").type(NUMBER).description("Activation time in Unix epoch milliseconds. Explicitly null for an existing secret whose activation time is unknown. Preserved across unrelated client updates and while the secret is retained during rotation."))));
+    }
+
+    @Test
     void updateClient() throws Exception {
         ClientDetails createdClientDetails = JsonUtils.readValue(createClientHelper().andReturn().getResponse().getContentAsString(), UaaClientDetails.class);
         UaaClientDetails updatedClientDetails = new UaaClientDetails();

@@ -343,9 +343,10 @@ public class ClientAdminBootstrap implements
             }
         }
         // at least one password has changed: update
-        clientRegistrationService.updateClientSecret(clientId, rawPassword1, IdentityZone.getUaaZoneId());
         if (rawPassword2 != null) {
-            clientRegistrationService.addClientSecret(clientId, rawPassword2, IdentityZone.getUaaZoneId());
+            clientRegistrationService.replaceClientSecrets(clientId, List.of(rawPassword1, rawPassword2), IdentityZone.getUaaZoneId());
+        } else {
+            clientRegistrationService.updateClientSecret(clientId, rawPassword1, IdentityZone.getUaaZoneId());
         }
     }
 

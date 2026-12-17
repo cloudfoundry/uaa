@@ -6,12 +6,15 @@ import org.cloudfoundry.identity.uaa.audit.event.EntityDeletedEvent;
 import org.cloudfoundry.identity.uaa.authentication.UaaAuthentication;
 import org.cloudfoundry.identity.uaa.authentication.UaaAuthenticationTestFactory;
 import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
+import org.cloudfoundry.identity.uaa.client.InvalidClientDetailsException;
 import org.cloudfoundry.identity.uaa.client.UaaClient;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
+import org.cloudfoundry.identity.uaa.extensions.profiles.EnabledIfProfile;
 import org.cloudfoundry.identity.uaa.oauth.UaaOauth2Authentication;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientConstants;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.oauth.provider.AuthorizationRequest;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.cloudfoundry.identity.uaa.oauth.provider.OAuth2Authentication;
@@ -21,6 +24,7 @@ import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator
 import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -31,11 +35,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.sql.Timestamp;
@@ -48,8 +56,12 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration.JWT_CREDS;
@@ -98,6 +110,9 @@ class MultitenantJdbcClientDetailsServiceTests {
 
     @Autowired
     private NamedParameterJdbcTemplate namedJdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void setup() {
@@ -591,6 +606,386 @@ class MultitenantJdbcClientDetailsServiceTests {
         assertThat(clientSecret).isNotNull();
         assertThat(clientSecret.split(" ")).hasSize(1);
         assertThat(clientSecret).isEqualTo(clientSecretBeforeDelete.split(" ")[1]);
+    }
+
+    @Nested
+    class SecretMetadata {
+        private String clientId;
+
+        @BeforeEach
+        void createClient() {
+            clientId = baseClientDetails.getClientId();
+            baseClientDetails.setClientSecret("first-secret");
+            service.addClientDetails(baseClientDetails, currentZoneId);
+        }
+
+        @Test
+        void tracksCreationAdditionDeletionAndReplacement() {
+            ClientSecretMetadata first = metadata().getFirst();
+            assertThat(UUID.fromString(first.id()).version()).isEqualTo(4);
+            assertThat(first.activatedAt()).isBetween(System.currentTimeMillis() - 60_000, System.currentTimeMillis());
+            Object lastModified = service.loadClientByClientId(clientId, currentZoneId).getAdditionalInformation().get("lastModified");
+
+            service.addClientSecret(clientId, "second-secret", currentZoneId);
+            List<ClientSecretMetadata> both = metadata();
+            assertThat(both).hasSize(2).startsWith(first);
+            ClientSecretMetadata second = both.get(1);
+            assertThat(second.id()).isNotEqualTo(first.id());
+            assertThat(second.activatedAt()).isNotNull();
+
+            service.deleteClientSecret(clientId, currentZoneId);
+            assertThat(metadata()).containsExactly(second);
+            assertThat(passwordEncoder.matches("second-secret", service.loadClientByClientId(clientId, currentZoneId).getClientSecret())).isTrue();
+
+            service.updateClientSecret(clientId, "replacement", currentZoneId);
+            assertThat(metadata()).singleElement().satisfies(replacement -> {
+                assertThat(replacement.id()).isNotIn(first.id(), second.id());
+                assertThat(replacement.activatedAt()).isNotNull();
+            });
+            assertThat(service.loadClientByClientId(clientId, currentZoneId).getAdditionalInformation()).containsEntry("lastModified", lastModified);
+            assertThat(new MultitenantJdbcClientDetailsService(namedJdbcTemplate, mockIdentityZoneManager, passwordEncoder)
+                    .getClientSecretMetadata(clientId, currentZoneId)).isEqualTo(metadata());
+        }
+
+        @Test
+        void reapplyingAnActiveSecretPreservesItsIdentityAndAge() {
+            service.addClientSecret(clientId, "second-secret", currentZoneId);
+            ClientSecretMetadata second = metadata().get(1);
+            service.updateClientSecret(clientId, "second-secret", currentZoneId);
+            assertThat(metadata()).containsExactly(second);
+        }
+
+        @Test
+        void replacementCanRepairAnUnsupportedStoredEncoding() {
+            jdbcTemplate.update("update oauth_client_details set client_secret = ? where client_id = ?", "{unsupported}invalid", clientId);
+            service.updateClientSecret(clientId, "replacement", currentZoneId);
+            assertThat(metadata()).singleElement().satisfies(value -> assertThat(value.activatedAt()).isNotNull());
+            assertThat(passwordEncoder.matches("replacement", service.loadClientByClientId(clientId, currentZoneId).getClientSecret())).isTrue();
+        }
+
+        @Test
+        void ordinaryClientUpdatesCannotReplaceSecretMetadata() {
+            List<ClientSecretMetadata> before = metadata();
+            baseClientDetails.addAdditionalInformation("client_secret_metadata", List.of(Map.of("id", "forged", "activated_at", 1)));
+            baseClientDetails.setScope(List.of("new-scope"));
+            service.updateClientDetails(baseClientDetails, currentZoneId);
+            assertThat(metadata()).isEqualTo(before);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1, 2})
+        void legacySecretsHaveStableIdsAndExplicitUnknownActivationTimes(int count) {
+            if (count == 2) {
+                service.addClientSecret(clientId, "second-secret", currentZoneId);
+            }
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ? and identity_zone_id = ?",
+                    clientId, currentZoneId);
+            List<ClientSecretMetadata> legacy = metadata();
+            assertThat(legacy).hasSize(count).allSatisfy(value -> {
+                assertThat(value.id()).isNotBlank();
+                assertThat(value.activatedAt()).isNull();
+                assertThat(JsonUtils.readValueAsMap(JsonUtils.writeValueAsString(value)))
+                        .containsOnlyKeys("id", "activated_at").containsEntry("activated_at", null);
+            });
+            assertThat(metadata()).isEqualTo(legacy);
+            if (count == 1) {
+                service.addClientSecret(clientId, "second-secret", currentZoneId);
+                assertThat(metadata()).hasSize(2).startsWith(legacy.getFirst());
+            } else {
+                service.deleteClientSecret(clientId, currentZoneId);
+                assertThat(metadata()).containsExactly(legacy.get(1));
+            }
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        void clientsWithoutSecretsHaveEmptyMetadata(String storedSecret) {
+            jdbcTemplate.update("update oauth_client_details set client_secret = ?, client_secret_metadata = null where client_id = ? and identity_zone_id = ?",
+                    storedSecret, clientId, currentZoneId);
+            assertThat(metadata()).isEmpty();
+            assertThat(service.loadClientByClientId(clientId, currentZoneId).getClientSecret()).isEqualTo(storedSecret);
+            service.addClientSecret(clientId, "new-secret", currentZoneId);
+            assertThat(metadata()).singleElement().satisfies(value -> assertThat(value.activatedAt()).isNotNull());
+        }
+
+        @Test
+        void removingAllSecretsClearsMetadata() {
+            service.updateClientSecret(clientId, null, currentZoneId);
+            assertThat(metadata()).isEmpty();
+        }
+
+        @Test
+        void metadataIsIsolatedByIdentityZone() {
+            service.addClientDetails(baseClientDetails, "other-zone");
+            List<ClientSecretMetadata> other = service.getClientSecretMetadata(clientId, "other-zone");
+            assertThat(other).isNotEqualTo(metadata());
+            service.updateClientSecret(clientId, "replacement", currentZoneId);
+            assertThat(service.getClientSecretMetadata(clientId, "other-zone")).isEqualTo(other);
+            assertThatThrownBy(() -> service.getClientSecretMetadata(clientId, "missing-zone"))
+                    .isInstanceOf(NoSuchClientException.class);
+        }
+
+        @Test
+        void failedChangesLeaveSecretsAndMetadataTogether() {
+            List<ClientSecretMetadata> single = metadata();
+            assertThatThrownBy(() -> service.deleteClientSecret(clientId, currentZoneId)).isInstanceOf(InvalidClientDetailsException.class);
+            assertThat(metadata()).isEqualTo(single);
+            service.addClientSecret(clientId, "second-secret", currentZoneId);
+            List<ClientSecretMetadata> both = metadata();
+            assertThatThrownBy(() -> service.addClientSecret(clientId, "third-secret", currentZoneId)).isInstanceOf(InvalidClientDetailsException.class);
+            assertThat(metadata()).isEqualTo(both);
+        }
+
+        @Test
+        void concurrentAdditionCannotOverwriteAnotherSecretOrExceedTheLimit() {
+            var concurrentService = new MultitenantJdbcClientDetailsService(namedJdbcTemplate, mockIdentityZoneManager, passwordEncoder);
+            beforeFirstSecretWrite(() -> concurrentService.addClientSecret(clientId, "concurrent-secret", currentZoneId));
+            assertThatThrownBy(() -> service.addClientSecret(clientId, "losing-secret", currentZoneId))
+                    .isInstanceOf(InvalidClientDetailsException.class);
+            assertThat(metadata()).hasSize(2);
+            assertThat(passwordEncoder.matches("concurrent-secret", service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ")[1])).isTrue();
+        }
+
+        @Test
+        @EnabledIfProfile("mysql")
+        void transactionalRotationUsesCurrentSecretsAfterAnEarlierSnapshot() {
+            TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+            transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            TransactionTemplate concurrentTransaction = new TransactionTemplate(transactionManager);
+            concurrentTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+            ClientSecretMetadata retained = transaction.execute(_ -> {
+                // Batch endpoints retrieve the client before changing its secrets, establishing a snapshot.
+                service.loadClientByClientId(clientId, currentZoneId);
+                ClientSecretMetadata concurrent = concurrentTransaction.execute(_ -> {
+                    service.updateClientSecret(clientId, "concurrent-secret", currentZoneId);
+                    return metadata().getFirst();
+                });
+                service.addClientSecret(clientId, "second-secret", currentZoneId);
+                return concurrent;
+            });
+
+            assertThat(metadata()).hasSize(2).startsWith(retained);
+            String[] hashes = service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ");
+            assertThat(passwordEncoder.matches("concurrent-secret", hashes[0])).isTrue();
+            assertThat(passwordEncoder.matches("second-secret", hashes[1])).isTrue();
+        }
+
+        @Test
+        void legacyInitializationDoesNotRestoreASecretChangedByAnOlderNode() {
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ?", clientId);
+            String replacement = passwordEncoder.encode("older-node-replacement");
+            beforeFirstSecretWrite(() -> jdbcTemplate.update("update oauth_client_details set client_secret = ? where client_id = ?", replacement, clientId));
+            assertThat(metadata()).singleElement().satisfies(value -> assertThat(value.activatedAt()).isNull());
+            assertThat(service.loadClientByClientId(clientId, currentZoneId).getClientSecret()).isEqualTo(replacement);
+        }
+
+        @Test
+        void legacyInitializationComparesEncodedSecretsCaseSensitively() {
+            jdbcTemplate.update("update oauth_client_details set client_secret = ?, client_secret_metadata = null where client_id = ?", "CaseSensitive", clientId);
+            beforeFirstSecretWrite(() -> jdbcTemplate.update("update oauth_client_details set client_secret = ? where client_id = ?", "casesensitive", clientId));
+            assertThat(metadata()).hasSize(1);
+            assertThat(service.loadClientByClientId(clientId, currentZoneId).getClientSecret()).isEqualTo("casesensitive");
+        }
+
+        @Test
+        void metadataFollowsRetainedSecretWhenAnOlderNodeDeletesTheFirst() {
+            service.addClientSecret(clientId, "second-secret", currentZoneId);
+            ClientSecretMetadata second = metadata().get(1);
+            String encoded = service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ")[1];
+            jdbcTemplate.update("update oauth_client_details set client_secret = ? where client_id = ?", encoded, clientId);
+            assertThat(metadata()).containsExactly(second);
+        }
+
+        @Test
+        void identicalEncodedSecretsKeepDistinctStableIdentifiers() {
+            // Empty passwords use a deterministic {noop} sentinel rather than salted bcrypt.
+            service.updateClientSecret(clientId, "", currentZoneId);
+            ClientSecretMetadata first = metadata().getFirst();
+            service.addClientSecret(clientId, "", currentZoneId);
+            List<ClientSecretMetadata> both = metadata();
+            assertThat(both).hasSize(2).startsWith(first);
+            assertThat(both.get(1).id()).isNotEqualTo(first.id());
+            assertThat(metadata()).isEqualTo(both);
+            service.deleteClientSecret(clientId, currentZoneId);
+            assertThat(metadata()).containsExactly(both.get(1));
+        }
+
+        @Test
+        void replacingAPairOfIdenticalSecretsPreservesBothIdentifiers() {
+            service.updateClientSecret(clientId, "", currentZoneId);
+            service.addClientSecret(clientId, "", currentZoneId);
+            List<ClientSecretMetadata> before = metadata();
+
+            service.replaceClientSecrets(clientId, List.of("", ""), currentZoneId);
+
+            assertThat(metadata()).isEqualTo(before);
+        }
+
+        @Test
+        void replacingWithTooManySecretsLeavesTheExistingStateIntact() {
+            List<ClientSecretMetadata> before = metadata();
+
+            assertThatThrownBy(() -> service.replaceClientSecrets(clientId, List.of("one", "two", "three"), currentZoneId))
+                    .isInstanceOf(InvalidClientDetailsException.class);
+
+            assertThat(metadata()).isEqualTo(before);
+            assertThat(passwordEncoder.matches("first-secret", service.loadClientByClientId(clientId, currentZoneId).getClientSecret())).isTrue();
+        }
+
+        @Test
+        void concurrentLegacyReadsReturnTheSamePersistedIdentifiers() {
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ?", clientId);
+            var concurrentService = new MultitenantJdbcClientDetailsService(namedJdbcTemplate, mockIdentityZoneManager, passwordEncoder);
+            var otherRead = new java.util.concurrent.atomic.AtomicReference<List<ClientSecretMetadata>>();
+            beforeFirstSecretWrite(() -> otherRead.set(concurrentService.getClientSecretMetadata(clientId, currentZoneId)));
+            assertThat(metadata()).isEqualTo(otherRead.get());
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void separateConnectionsSerializeConcurrentAdditions(boolean transactional) throws Exception {
+            ClientSecretMetadata original = metadata().getFirst();
+            var reads = new CyclicBarrier(2);
+            var firstService = synchronizedSecretReader(reads, transactional);
+            var secondService = synchronizedSecretReader(reads, transactional);
+
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var first = executor.submit(() -> addConcurrentSecret(firstService, "first-contender", transactional));
+                var second = executor.submit(() -> addConcurrentSecret(secondService, "second-contender", transactional));
+                boolean firstWon = first.get(20, SECONDS);
+                boolean secondWon = second.get(20, SECONDS);
+
+                assertThat(List.of(firstWon, secondWon)).containsExactlyInAnyOrder(true, false);
+                assertThat(metadata()).hasSize(2).startsWith(original);
+                String[] hashes = service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ");
+                assertThat(hashes).hasSize(2);
+                assertThat(passwordEncoder.matches("first-secret", hashes[0])).isTrue();
+                assertThat(passwordEncoder.matches(firstWon ? "first-contender" : "second-contender", hashes[1])).isTrue();
+                assertThat(storedSecretState().get("secret_version")).isEqualTo(1L);
+            }
+        }
+
+        @Test
+        void separateConnectionsPersistOneSetOfLegacyIdentifiers() throws Exception {
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ? and identity_zone_id = ?",
+                    clientId, currentZoneId);
+            String originalHash = service.loadClientByClientId(clientId, currentZoneId).getClientSecret();
+            var reads = new CyclicBarrier(2);
+            var firstService = synchronizedSecretReader(reads, false);
+            var secondService = synchronizedSecretReader(reads, false);
+
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                var first = executor.submit(() -> firstService.getClientSecretMetadata(clientId, currentZoneId));
+                var second = executor.submit(() -> secondService.getClientSecretMetadata(clientId, currentZoneId));
+                List<ClientSecretMetadata> firstResult = first.get(20, SECONDS);
+                assertThat(second.get(20, SECONDS)).isEqualTo(firstResult);
+                assertThat(metadata()).isEqualTo(firstResult).singleElement()
+                        .satisfies(value -> assertThat(value.activatedAt()).isNull());
+                assertThat(storedSecretState()).containsEntry("client_secret", originalHash)
+                        .containsEntry("secret_version", 1L);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void transactionKeepsSecretHashesMetadataAndVersionTogether(boolean rollback) {
+            Map<String, Object> before = storedSecretState();
+            List<ClientSecretMetadata> replacement = new TransactionTemplate(transactionManager).execute(status -> {
+                service.replaceClientSecrets(clientId, List.of("replacement-one", "replacement-two"), currentZoneId);
+                List<ClientSecretMetadata> changed = metadata();
+                assertThat(changed).hasSize(2);
+                if (rollback) {
+                    status.setRollbackOnly();
+                }
+                return changed;
+            });
+
+            if (rollback) {
+                assertThat(storedSecretState()).isEqualTo(before);
+            } else {
+                assertThat(metadata()).isEqualTo(replacement);
+                String[] hashes = service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ");
+                assertThat(hashes).hasSize(2);
+                assertThat(passwordEncoder.matches("replacement-one", hashes[0])).isTrue();
+                assertThat(passwordEncoder.matches("replacement-two", hashes[1])).isTrue();
+                assertThat(storedSecretState().get("secret_version")).isEqualTo(1L);
+            }
+        }
+
+        private Map<String, Object> storedSecretState() {
+            return jdbcTemplate.queryForMap("""
+                    select client_secret, client_secret_metadata, secret_version from oauth_client_details
+                    where client_id = ? and identity_zone_id = ?""", clientId, currentZoneId);
+        }
+
+        private boolean addConcurrentSecret(MultitenantJdbcClientDetailsService contender, String secret, boolean transactional) {
+            try {
+                if (transactional) {
+                    var transaction = new TransactionTemplate(transactionManager);
+                    transaction.setTimeout(10);
+                    transaction.executeWithoutResult(_ -> contender.addClientSecret(clientId, secret, currentZoneId));
+                } else {
+                    contender.addClientSecret(clientId, secret, currentZoneId);
+                }
+                return true;
+            } catch (InvalidClientDetailsException _) {
+                return false;
+            }
+        }
+
+        private MultitenantJdbcClientDetailsService synchronizedSecretReader(CyclicBarrier reads, boolean transactional) {
+            var template = spy(new JdbcTemplate(jdbcTemplate.getDataSource()));
+            template.setQueryTimeout(10);
+            var firstRead = new AtomicBoolean(true);
+            doAnswer(invocation -> {
+                boolean synchronize = firstRead.getAndSet(false);
+                // Locking reads must meet before SELECT FOR UPDATE; autocommit writers must read the same snapshot.
+                if (synchronize && transactional) {
+                    reads.await(10, SECONDS);
+                }
+                Object result = invocation.callRealMethod();
+                if (synchronize && !transactional) {
+                    reads.await(10, SECONDS);
+                }
+                return result;
+            }).when(template).queryForObject(argThat(sql -> sql != null && sql.contains("select client_secret, client_secret_metadata")),
+                    any(RowMapper.class), any(Object[].class));
+            return new MultitenantJdbcClientDetailsService(new NamedParameterJdbcTemplate(template), mockIdentityZoneManager, passwordEncoder);
+        }
+
+        @Test
+        void addingBcryptEncoderPrefixPreservesMetadata() {
+            List<ClientSecretMetadata> before = metadata();
+            String encoded = service.loadClientByClientId(clientId, currentZoneId).getClientSecret();
+            jdbcTemplate.update("update oauth_client_details set client_secret = ? where client_id = ?", "{bcrypt}" + encoded, clientId);
+            assertThat(metadata()).isEqualTo(before);
+            assertThat(service.loadClientByClientId(clientId, currentZoneId).getClientSecret()).isEqualTo("{bcrypt}" + encoded);
+        }
+
+        @Test
+        void repeatedConcurrentChangesFailWithoutPartialWrites() {
+            List<ClientSecretMetadata> before = metadata();
+            doReturn(0).when(spyJdbcTemplate).update(argThat(sql -> sql != null && sql.contains("secret_version = secret_version + 1")), any(Object[].class));
+            assertThatThrownBy(() -> service.updateClientSecret(clientId, "replacement", currentZoneId))
+                    .isInstanceOf(OptimisticLockingFailureException.class);
+            assertThat(metadata()).isEqualTo(before);
+            assertThat(passwordEncoder.matches("first-secret", service.loadClientByClientId(clientId, currentZoneId).getClientSecret())).isTrue();
+        }
+
+        private List<ClientSecretMetadata> metadata() {
+            return service.getClientSecretMetadata(clientId, currentZoneId);
+        }
+
+        private void beforeFirstSecretWrite(Runnable change) {
+            AtomicBoolean firstWrite = new AtomicBoolean(true);
+            doAnswer(invocation -> {
+                if (firstWrite.getAndSet(false)) {
+                    change.run();
+                }
+                return invocation.callRealMethod();
+            }).when(spyJdbcTemplate).update(argThat(sql -> sql != null && sql.contains("secret_version = secret_version + 1")), any(Object[].class));
+        }
     }
 
     @Test
