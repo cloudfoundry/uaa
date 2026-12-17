@@ -2036,17 +2036,22 @@ Reset Password Flow:
 1. Retrieve verification ``code`` from ``/password_resets`` endpoint.
 2. Include ``code`` and ``new_password`` in body of call to ``/password_change`` endpoint to complete the password reset.
 
+For both endpoints, including their trailing-slash forms, the ``Authorization`` bearer header is optional only when the deprecated ``access_token`` parameter is supplied. Explicit bearer headers do not require a CSRF token. Requests using only ``access_token`` must also send the ``X-Uaa-Csrf`` cookie (``__Host-X-Uaa-Csrf`` over HTTPS) and its matching value in the ``X-CSRF-TOKEN`` header or ``X-Uaa-Csrf`` parameter; missing or mismatched CSRF tokens return HTTP 403. Both endpoints also accept zone-admin authority.
+
+The bearer-header exemption relies on explicit, stateless token authentication: browsers do not automatically attach bearer tokens as they do session cookies. A login session alone does not authorize these endpoints, and an invalid bearer token does not fall back to a valid ``access_token`` parameter or session. CORS permission is separate from authentication; the default CORS policy permits cross-origin bearer requests without credentials, but a successful preflight neither authenticates a request nor exempts parameter-based requests from CSRF protection.
+
 ``POST /password_resets``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 * Request: ``POST /password_resets``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
 
 * Request Parameters::
 
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
         client_id; the id of the client requesting the password reset (optional)
         redirect_uri; the eventual URI that will be redirected after the user finishes resetting their password (optional)
                       the redirect_uri whitelist that can be set per client accepts wildcards, and matches against this redirect_uri using Ant-style path pattern matching (as per <http://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/util/AntPathMatcher.html>)
@@ -2079,7 +2084,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Content-Type: application/json' -d example@email.com
+        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d example@email.com
 
 
 ``POST /password_change``
@@ -2087,9 +2092,13 @@ Reset Password Flow:
 
 * Request: ``POST /password_change``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
+
+* Request Parameters::
+
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
 
 * Request Body::
 
@@ -2123,7 +2132,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
+        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
 
 
 Change Email Flow:
