@@ -1,7 +1,9 @@
 package org.cloudfoundry.identity.uaa.integration;
 
+import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.integration.feature.DefaultIntegrationTestConfig;
 import org.cloudfoundry.identity.uaa.integration.feature.TestClient;
+import org.cloudfoundry.identity.uaa.integration.util.IntegrationTestUtils;
 import org.cloudfoundry.identity.uaa.oauth.client.test.TestAccounts;
 import org.cloudfoundry.identity.uaa.test.UaaWebDriver;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringJUnitConfig(classes = DefaultIntegrationTestConfig.class)
 class SessionControllerIntegrationTests {
+    private static final String CLIENT_ID = "session-pages-test-client";
+    private static final String MESSAGE_ORIGIN = "http://localhost:8080";
+
     @Autowired
     TestClient testClient;
     @Autowired
@@ -37,10 +42,18 @@ class SessionControllerIntegrationTests {
         webDriver.manage().deleteAllCookies();
     }
 
+    // The pages are served for the origin of a redirect URI of the client.
+    @BeforeEach
+    void registerAClientWithTheOrigin() {
+        String adminToken = IntegrationTestUtils.getClientCredentialsToken(baseUrl, "admin", "adminsecret");
+        UaaClientDetails client = new UaaClientDetails(CLIENT_ID, null, "openid", "implicit", "uaa.none", MESSAGE_ORIGIN + "/**");
+        IntegrationTestUtils.createClient(adminToken, baseUrl, client);
+    }
+
     @Test
     void sessionPageHasTheFunction() {
         webDriver.get(baseUrl +
-                "/session?clientId=admin&messageOrigin=http://localhost:8080");
+                "/session?clientId=" + CLIENT_ID + "&messageOrigin=" + MESSAGE_ORIGIN);
 
         WebDriverWait wait = webDriver.createWebDriverWait();
         Object type = wait.until(_ -> {
@@ -55,7 +68,7 @@ class SessionControllerIntegrationTests {
     @Test
     void sessionManagementPageHasVariablesSet() {
         webDriver.get(baseUrl +
-                "/session_management?clientId=admin&messageOrigin=http://localhost:8080");
+                "/session_management?clientId=" + CLIENT_ID + "&messageOrigin=" + MESSAGE_ORIGIN);
 
         // Use WebDriverWait to wait for the variable to exist (prevents race conditions)
         // return null instead of crashing if undefined (better assertion handling)
@@ -64,12 +77,12 @@ class SessionControllerIntegrationTests {
                 "return (typeof clientId !== 'undefined') ? clientId : null;"));
 
         assertThat(clientId).as("Global variable 'clientId' should match URL param")
-                .hasToString("admin");
+                .hasToString(CLIENT_ID);
 
         Object origin = wait.until(_ -> webDriver.getJavascriptExecutor().executeScript(
                 "return (typeof messageOrigin !== 'undefined') ? messageOrigin : null;"));
 
         assertThat(origin).as("Global variable 'messageOrigin' should match URL param")
-                .hasToString("http://localhost:8080");
+                .hasToString(MESSAGE_ORIGIN);
     }
 }

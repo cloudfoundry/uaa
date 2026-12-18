@@ -757,6 +757,16 @@ Request     ``GET /userinfo``
 Response    ``{"user_id":"olds","email":"olds@vmare.com"}``
 =========== ===============================================
 
+Session Pages for Browser Applications: ``GET /session_management`` and ``GET /session``
+----------------------------------------------------------------------------------------
+
+Two unauthenticated pages that a browser application loads in a hidden iframe, to learn through ``postMessage`` whether the user who is signed in at the UAA has changed. ``/session_management`` follows the OpenID Connect session management specification and is the page that the uaa-singular library loads. ``/session`` is the page of the original version of that library.
+
+* ``clientId`` - required, the id of a client of the zone of the request
+* ``messageOrigin`` - required, the origin of the page that loads the iframe, for example ``https://app.example.com``: the scheme, the host and, unless it is the default port of the scheme, the port, without a path
+
+The page is served only when ``messageOrigin`` is the origin of one of the redirect URIs that are registered for the client: the same scheme, host and port, compared without regard to case and without the default port of the scheme. A wildcard in the host of a registered redirect URI does not match any origin. For any other request the UAA answers ``400 Bad Request`` and serves no page: an unknown client, a client without redirect URIs, and a ``messageOrigin`` that is not such an origin, including ``null``, ``file://`` and a URL with a path. The answer is the same in all these cases.
+
 .. _login information api:
 
 Login Information API: ``GET /login``
