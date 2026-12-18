@@ -241,7 +241,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 |----------|---------|-------------|
 | [↪](#logoutredirecturl) `logout.redirect.url` | `/login`| Post-logout redirect URL|
 | [↪](#logoutredirectparameterdisable) `logout.redirect.parameter.disable` | `false`| Disable redirect parameter|
-| [↪](#logoutredirectparameterwhitelist) `logout.redirect.parameter.whitelist` | `[]`| Allowed redirect URLs|
+| [↪](#logoutredirectparameterwhitelist) `logout.redirect.parameter.whitelist` | `[]`| Logout and SAML RelayState redirect allowlist|
 
 ### Links
 
@@ -2645,11 +2645,20 @@ When `true`, the `redirect` query parameter on the logout endpoint is ignored.
 
 ### `logout.redirect.parameter.whitelist`
 
-**Default:** `[]` (empty, no restriction)
+**Default:** `[]` (no additional redirect URLs allowed)
 **Source:** [`UaaProperties.LogoutRedirectParameter`](../server/src/main/java/org/cloudfoundry/identity/uaa/UaaProperties.java)
 **Type:** `List<String>`
 
-Allowed redirect URLs for the logout endpoint. If empty, all redirects are allowed.
+Allowed redirect URL patterns for logout and post-login SAML `RelayState` redirects. Patterns use Ant-style matching.
+For the system zone, this property populates `config.links.logout.whitelist`; other identity zones use their own
+`config.links.logout.whitelist` configuration.
+
+SAML `RelayState` URLs, including stored redirect overrides, must match this allowlist. A missing or empty allowlist
+allows no RelayState redirect URLs. Unmatched URLs use the authentication success handler's default target (`/` by
+default), while ordinary saved login requests retain their existing precedence.
+
+Logout also permits internal redirects and registered redirect URIs of the identified client. Unmatched external
+logout redirects use `logout.redirect.url`.
 
 ```yaml
 logout:
@@ -2658,6 +2667,7 @@ logout:
       whitelist:
         - https://app1.example.com/logout-success
         - https://app2.example.com/logout-success
+        - https://app1.example.com/login-success
 ```
 
 [Back to table](#logout)
@@ -2733,7 +2743,13 @@ Maximum time (in seconds) a preflight response can be cached for default CORS re
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all. Patterns use RE2/J syntax and are matched
+in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not
+supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to
+more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated
+1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per
+list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2745,7 +2761,13 @@ Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all.
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed CORS origins (non-XHR). Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+Regex patterns for allowed CORS origins (non-XHR). Patterns use RE2/J syntax and are matched in time linear in the input.
+Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
+ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
+multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
+or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2805,7 +2827,13 @@ Maximum preflight cache time for XHR CORS requests.
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax and are matched in time linear in the input.
+Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
+ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
+multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
+or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2817,7 +2845,13 @@ Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax 
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed XHR CORS origins. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+Regex patterns for allowed XHR CORS origins. Patterns use RE2/J syntax and are matched in time linear in the input.
+Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
+ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
+multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
+or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 

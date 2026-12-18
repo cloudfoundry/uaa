@@ -292,12 +292,18 @@ public class SamlUaaAuthenticationUserManager implements ApplicationEventPublish
     }
 
     private void configureRelayRedirect(String relayState) {
-        //configure relay state
-        if (UaaUrlUtils.isUrl(relayState)) {
+        if (!UaaUrlUtils.isUrl(relayState)) {
+            return;
+        }
+        String redirectUri = UaaUrlUtils.findMatchingRedirectUri(
+                identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().getWhitelist(),
+                relayState,
+                null);
+        if (redirectUri != null) {
             RequestContextHolder.currentRequestAttributes()
                     .setAttribute(
                             UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE,
-                            relayState,
+                            redirectUri,
                             RequestAttributes.SCOPE_REQUEST
                     );
         }

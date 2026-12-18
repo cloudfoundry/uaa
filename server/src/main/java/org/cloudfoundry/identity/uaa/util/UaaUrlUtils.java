@@ -142,15 +142,15 @@ public abstract class UaaUrlUtils {
     /**
      * Finds and returns a matching redirect URL according to the following logic:
      * <ul>
-     * <li>If the requstedRedirectUri matches the whitelist the requestedRedirectUri is returned</li>
-     * <li>If the whitelist is null or empty AND the fallbackRedirectUri is null, the requestedRedirectUri is returned - OPEN REDIRECT</li>
-     * <li>If the whitelist is null or empty AND the fallbackRedirectUri is not null, the fallbackRedirectUri is returned</li>
+     * <li>If the requestedRedirectUri matches the whitelist the requestedRedirectUri is returned</li>
+     * <li>Otherwise the fallbackRedirectUri is returned, including when it is null</li>
+     * <li>A null or empty whitelist does not allow any requested redirect URI</li>
      * </ul>
      *
      * @param redirectUris         - a whitelist collection of ant path patterns
-     * @param requestedRedirectUri - the requested redirect URI, returned if whitelist matches or the fallbackRedirectUri is null
-     * @param fallbackRedirectUri  - returned if non null and the requestedRedirectUri doesn't match the whitelist redirectUris
-     * @return a redirect URI, either the requested or fallback as described above
+     * @param requestedRedirectUri - the requested redirect URI, returned only if the whitelist matches
+     * @param fallbackRedirectUri  - a trusted fallback, or null if no redirect should be used when the whitelist doesn't match
+     * @return a matching requested URI or the fallback, possibly null
      */
     public static String findMatchingRedirectUri(Collection<String> redirectUris, String requestedRedirectUri, String fallbackRedirectUri) {
         AntPathMatcher matcher = new AntPathMatcher();
@@ -167,7 +167,7 @@ public abstract class UaaUrlUtils {
             }
         }
 
-        return ofNullable(fallbackRedirectUri).orElse(requestedRedirectUri);
+        return fallbackRedirectUri;
     }
 
     /**
