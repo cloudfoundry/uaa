@@ -237,13 +237,11 @@ public class SpringServletXmlBeansConfiguration {
     @Bean
     OidcMetadataFetcher oidcMetadataFetcher(
             UrlContentCache contentCache,
-            @Qualifier("trustingRestTemplate") RestTemplate trustingRestTemplate,
-            @Qualifier("nonTrustingRestTemplate") RestTemplate nonTrustingRestTemplate,
             @Qualifier("safeRestTemplate") RestTemplate safeRestTemplate,
             IdpOutboundTrustCache idpOutboundTrustCache,
             RestTemplateConfig restTemplateConfig
     ) {
-        return new OidcMetadataFetcher(contentCache, trustingRestTemplate, nonTrustingRestTemplate, safeRestTemplate,
+        return new OidcMetadataFetcher(contentCache, safeRestTemplate,
                 idpOutboundTrustCache, restTemplateConfig);
     }
 
