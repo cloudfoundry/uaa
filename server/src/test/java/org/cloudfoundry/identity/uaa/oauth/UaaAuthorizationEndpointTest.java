@@ -230,6 +230,26 @@ class UaaAuthorizationEndpointTest {
                 uaaAuthorizationEndpoint.approveOrDeny(approvalParameters, model, sessionStatus, principal)).asInstanceOf(InstanceOfAssertFactories.throwable(InvalidRequestException.class));
     }
 
+
+    @Test
+    void approvePercentEncodesPlusSignInState() {
+        AuthorizationRequest authorizationRequest = getAuthorizationRequest(
+                "foo", "http://anywhere.com", "+Jse6b2trAEcoPElv+ftGQ==", "read", Collections.singleton("code"));
+        model.put(UaaAuthorizationEndpoint.AUTHORIZATION_REQUEST, authorizationRequest);
+        model.put(UaaAuthorizationEndpoint.ORIGINAL_AUTHORIZATION_REQUEST, uaaAuthorizationEndpoint.unmodifiableMap(authorizationRequest));
+
+        Map<String, String> approvalParameters = new HashMap<>();
+        approvalParameters.put("user_oauth_approval", "true");
+
+        when(authorizationCodeServices.createAuthorizationCode(any(OAuth2Authentication.class))).thenReturn("code");
+
+        View view = uaaAuthorizationEndpoint.approveOrDeny(approvalParameters, model, sessionStatus, principal);
+
+        assertThat(view).isInstanceOf(RedirectView.class);
+        assertThat(((RedirectView) view).getUrl())
+                .contains("state=%2BJse6b2trAEcoPElv%2BftGQ%3D%3D");
+    }
+
     @Test
     void approveWithModifiedState() {
         AuthorizationRequest authorizationRequest = getAuthorizationRequest(
