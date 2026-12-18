@@ -36,6 +36,22 @@ the probe's time limits. The probe has up to 30 seconds to load the certificate 
 after it signals readiness, claim extraction must finish within eight seconds. This keeps slow JVM or cryptographic
 setup from being mistaken for a regex hang while preserving the bounded check and verifying that benign claims survive.
 
+### SAML dependency upgrades
+
+UAA aligns all OpenSAML modules to the `opensaml` version in `gradle/libs.versions.toml`, including Spring Security's
+transitive dependencies. OpenSAML 5.3.0 retains the constructor used by the Spring Security 7.1.3 binaries, so that
+upgrade does not require Spring Security to declare the same OpenSAML version. UAA's copied authentication provider
+uses the new list-based constructor explicitly to avoid ambiguous `null` arguments when compiling against 5.3.0.
+
+After an OpenSAML upgrade, exercise assertion validation, signatures, decryption, metadata, and logout alongside
+the Spring Security integration:
+
+```bash
+./gradlew :cloudfoundry-identity-server:test \
+  --tests 'org.cloudfoundry.identity.uaa.provider.saml.*' --tests '*Saml*' \
+  :cloudfoundry-identity-uaa:test --tests '*Saml*' --no-daemon
+```
+
 ## Helper scripts
 
 There are helper scripts, `run-unit-tests.sh` and `run-integration-tests.sh`, which run the tests inside a docker
