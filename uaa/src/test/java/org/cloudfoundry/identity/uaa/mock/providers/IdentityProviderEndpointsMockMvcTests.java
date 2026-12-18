@@ -13,6 +13,7 @@
  *******************************************************************************/
 package org.cloudfoundry.identity.uaa.mock.providers;
 
+import com.nimbusds.jwt.JWTParser;
 import tools.jackson.core.type.TypeReference;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.cloudfoundry.identity.uaa.DefaultTestContext;
@@ -22,6 +23,7 @@ import org.cloudfoundry.identity.uaa.constants.OriginKeys;
 import org.cloudfoundry.identity.uaa.impl.config.IdentityProviderBootstrap;
 import org.cloudfoundry.identity.uaa.login.Prompt;
 import org.cloudfoundry.identity.uaa.mock.util.MockMvcUtils;
+import org.cloudfoundry.identity.uaa.oauth.beans.ApplicationContextProvider;
 import org.cloudfoundry.identity.uaa.oauth.common.util.RandomValueStringGenerator;
 import org.cloudfoundry.identity.uaa.provider.AbstractExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.AbstractIdentityProviderDefinition;
@@ -49,17 +51,31 @@ import org.cloudfoundry.identity.uaa.zone.event.IdentityProviderModifiedEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestTemplate;
 import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -70,17 +86,21 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.LDAP;
 import static org.cloudfoundry.identity.uaa.provider.ExternalIdentityProviderDefinition.USER_NAME_ATTRIBUTE_NAME;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // TODO: Check to see if the helper methods can be moved to MockMvcUtils
@@ -818,6 +838,260 @@ class IdentityProviderEndpointsMockMvcTests {
         assertThat(event.getAuditEvent().getType()).isEqualTo(AuditEventType.IdentityProviderModifiedEvent);
 
         return identityProvider;
+    }
+
+    private static final String PRIVATE_KEY_MARKER = "-----BEGIN PRIVATE KEY-----marker-0123456789-----END PRIVATE KEY-----";
+
+    private IdentityProvider<OIDCIdentityProviderDefinition> oidcProviderWithJwtClientAuthentication(Map<String, String> jwtClientAuthentication) throws MalformedURLException {
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> base = getOAuthProviderConfig();
+        OIDCIdentityProviderDefinition config = (OIDCIdentityProviderDefinition) base.getConfig();
+        config.setRelyingPartySecret(null);
+        config.setJwtClientAuthentication(jwtClientAuthentication);
+        base.setOriginKey("oidc-" + RandomStringUtils.randomAlphabetic(8).toLowerCase());
+        return (IdentityProvider) base;
+    }
+
+    private static Map<String, String> jwtClientAuthenticationWithInlineKey(String key) {
+        Map<String, String> jwtClientAuthentication = new HashMap<>();
+        jwtClientAuthentication.put("kid", "client-key-1");
+        jwtClientAuthentication.put("alg", "RS256");
+        jwtClientAuthentication.put("cert", "-----BEGIN CERTIFICATE-----public-----END CERTIFICATE-----");
+        if (key != null) {
+            jwtClientAuthentication.put("key", key);
+        }
+        return jwtClientAuthentication;
+    }
+
+    private MvcResult postProvider(IdentityProvider<?> provider, ResultMatcher expected) throws Exception {
+        return mockMvc.perform(post("/identity-providers")
+                        .header("Authorization", "bearer " + adminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(provider)))
+                .andExpect(expected)
+                .andReturn();
+    }
+
+    private MvcResult putProvider(IdentityProvider<?> provider, ResultMatcher expected) throws Exception {
+        return mockMvc.perform(put("/identity-providers/" + provider.getId())
+                        .header("Authorization", "bearer " + adminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(provider)))
+                .andExpect(expected)
+                .andReturn();
+    }
+
+    private IdentityProvider<OIDCIdentityProviderDefinition> createOidcProviderWithInlineKey() throws Exception {
+        MvcResult created = postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER)), status().isCreated());
+        return JsonUtils.readValue(created.getResponse().getContentAsString(), new TypeReference<>() {
+        });
+    }
+
+    private String storedPrivateKey(IdentityProvider<?> provider) {
+        IdentityProvider<?> stored = identityProviderProvisioning.retrieve(provider.getId(), provider.getIdentityZoneId());
+        Object jwtClientAuthentication = ((OIDCIdentityProviderDefinition) stored.getConfig()).getJwtClientAuthentication();
+        return (String) ((Map<?, ?>) jwtClientAuthentication).get("key");
+    }
+
+    // When an update to an identity provider fails, the error response must not carry the secret that is
+    // stored for the provider. The update request leaves the secret out (it is never returned), the server fills in the
+    // stored one for validation, and the failure response must not echo it.
+    @Test
+    void update_that_fails_validation_does_not_return_the_stored_secret() throws Exception {
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> provider = getOAuthProviderConfig();
+        provider.setOriginKey("oidc-" + RandomStringUtils.randomAlphabetic(8).toLowerCase());
+        MvcResult created = postProvider(provider, status().isCreated());
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> withoutSecret = JsonUtils.readValue(created.getResponse().getContentAsString(), new TypeReference<>() {
+        });
+        withoutSecret.getConfig().setTokenUrl(null);
+
+        MvcResult failed = putProvider(withoutSecret, status().isUnprocessableEntity());
+
+        assertThat(failed.getResponse().getContentAsString()).doesNotContain("identitysecret");
+    }
+
+    // A failed create must not return the secret of the request either: the caller already has what it sent.
+    @Test
+    void create_that_fails_does_not_return_the_secret() throws Exception {
+        IdentityProvider<AbstractExternalOAuthIdentityProviderDefinition> provider = getOAuthProviderConfig();
+        provider.setOriginKey("oidc-" + RandomStringUtils.randomAlphabetic(8).toLowerCase());
+        postProvider(provider, status().isCreated());
+
+        MvcResult existingOrigin = postProvider(provider, status().isConflict());
+        provider.setOriginKey("oidc-" + RandomStringUtils.randomAlphabetic(8).toLowerCase());
+        provider.getConfig().setTokenUrl(null);
+        MvcResult invalid = postProvider(provider, status().isUnprocessableEntity());
+
+        assertThat(existingOrigin.getResponse().getContentAsString()).as("existing origin").doesNotContain("identitysecret");
+        assertThat(invalid.getResponse().getContentAsString()).as("validation error").doesNotContain("identitysecret");
+    }
+
+    // An OIDC provider can keep the private key for private_key_jwt inline in jwtClientAuthentication.
+    // The response of create must not return that key.
+    @Test
+    void create_oidc_provider_response_redacts_the_private_key_of_jwt_client_authentication() throws Exception {
+        MvcResult created = postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER)), status().isCreated());
+
+        assertThat(created.getResponse().getContentAsString()).doesNotContain(PRIVATE_KEY_MARKER);
+    }
+
+    // The response of retrieve by id must not return the inline private key.
+    @Test
+    void retrieve_oidc_provider_by_id_redacts_the_private_key_of_jwt_client_authentication() throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+
+        MvcResult retrieved = mockMvc.perform(get("/identity-providers/" + created.getId())
+                        .header("Authorization", "bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        assertThat(retrieved.getResponse().getContentAsString()).doesNotContain(PRIVATE_KEY_MARKER);
+    }
+
+    // The response of the list must not return the inline private key, with or without rawConfig.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retrieve_all_providers_redacts_the_private_key_of_jwt_client_authentication(boolean rawConfig) throws Exception {
+        createOidcProviderWithInlineKey();
+
+        MvcResult retrieved = mockMvc.perform(get("/identity-providers")
+                        .param("rawConfig", String.valueOf(rawConfig))
+                        .header("Authorization", "bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        assertThat(retrieved.getResponse().getContentAsString()).doesNotContain(PRIVATE_KEY_MARKER);
+    }
+
+    // The response of an update must not return the inline private key that was sent or stored.
+    @Test
+    void update_oidc_provider_response_redacts_the_private_key_of_jwt_client_authentication() throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+        IdentityProvider<OIDCIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER));
+        update.setId(created.getId());
+        update.setOriginKey(created.getOriginKey());
+
+        MvcResult updated = putProvider(update, status().isOk());
+
+        assertThat(updated.getResponse().getContentAsString()).doesNotContain(PRIVATE_KEY_MARKER);
+    }
+
+    // A client that reads a provider (the key is not returned) and writes it back must not wipe the
+    // stored key: an update without a key keeps the stored one.
+    @Test
+    void update_oidc_provider_without_the_private_key_keeps_the_stored_private_key() throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+        IdentityProvider<OIDCIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(null));
+        update.setId(created.getId());
+        update.setOriginKey(created.getOriginKey());
+
+        putProvider(update, status().isOk());
+
+        assertThat(storedPrivateKey(created)).isEqualTo(PRIVATE_KEY_MARKER);
+    }
+
+    // Guard: an update that sends a new private key stores it.
+    @Test
+    void update_oidc_provider_with_a_new_private_key_stores_the_new_private_key() throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+        IdentityProvider<OIDCIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey("-----BEGIN PRIVATE KEY-----new-key-----END PRIVATE KEY-----"));
+        update.setId(created.getId());
+        update.setOriginKey(created.getOriginKey());
+
+        putProvider(update, status().isOk());
+
+        assertThat(storedPrivateKey(created)).isEqualTo("-----BEGIN PRIVATE KEY-----new-key-----END PRIVATE KEY-----");
+    }
+
+    // A reference in key, cert, alg or kid to a property that does not end with the option name or does not start with
+    // jwt.client. or global.jwk., and a reference for sub, iss or aud, is rejected when the provider is saved.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void create_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthentication), status().isUnprocessableEntity());
+    }
+
+    // The same rule applies when an existing provider is updated.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key|${some.other.property}", "cert|${some.other.property}", "alg|${some.other.property}",
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "key|${some.other.key}", "kid|${some.other.kid}", "key|${jwt.client.cert}", "kid|${jwt.client.key}"})
+    void update_with_a_not_allowed_jwt_client_authentication_reference_is_rejected(String entry, String value) throws Exception {
+        IdentityProvider<OIDCIdentityProviderDefinition> created = createOidcProviderWithInlineKey();
+        Map<String, String> jwtClientAuthentication = jwtClientAuthenticationWithInlineKey(PRIVATE_KEY_MARKER);
+        jwtClientAuthentication.put(entry, value);
+        IdentityProvider<OIDCIdentityProviderDefinition> update = oidcProviderWithJwtClientAuthentication(jwtClientAuthentication);
+        update.setId(created.getId());
+        update.setOriginKey(created.getOriginKey());
+
+        putProvider(update, status().isUnprocessableEntity());
+    }
+
+    // The documented references for the key material (with and without a default) and a literal key are still
+    // accepted.
+    @ParameterizedTest
+    @ValueSource(strings = {"${jwt.client.key}", "${global.jwk.oidc-trust.key}", "${jwt.client.key:fallback}", PRIVATE_KEY_MARKER})
+    void create_with_an_allowed_jwt_client_authentication_key_is_accepted(String key) throws Exception {
+        postProvider(oidcProviderWithJwtClientAuthentication(jwtClientAuthenticationWithInlineKey(key)), status().isCreated());
+    }
+
+    // A provider that was stored before references were limited can still have a reference in sub. A login through it
+    // uses the default subject, the relying party id, in the client assertion that UAA sends to the token url of the
+    // provider. The provider is stored directly, without the check on save. End to end, with the patterns of
+    // LoginMockMvcTests (login_hint redirect, then the callback with the state of the session) and
+    // ExternalOAuthAuthenticationManagerIT (MockRestServiceServer on the rest template that calls the token url).
+    @Test
+    void login_through_a_stored_provider_with_a_reference_in_sub_uses_the_default_subject(
+            @Autowired @Qualifier("nonTrustingRestTemplate") RestTemplate nonTrustingRestTemplate) throws Exception {
+        MapPropertySource testProperties = new MapPropertySource("jwt-client-test-properties", Map.of("jwt.client.sub", "value-from-the-environment"));
+        ConfigurableEnvironment environment = (ConfigurableEnvironment) ApplicationContextProvider.getApplicationContext().getEnvironment();
+        ClientHttpRequestFactory originalRequestFactory = nonTrustingRestTemplate.getRequestFactory();
+        IdentityProvider<OIDCIdentityProviderDefinition> provider = oidcProviderWithJwtClientAuthentication(Map.of("sub", "${jwt.client.sub}"));
+        environment.getPropertySources().addFirst(testProperties);
+        try {
+            MockRestServiceServer externalProvider = MockRestServiceServer.createServer(nonTrustingRestTemplate);
+            AtomicReference<String> tokenRequestBody = new AtomicReference<>();
+            externalProvider.expect(requestTo("http://oidc10.uaa.com/oauth/token"))
+                    .andExpect(request -> tokenRequestBody.set(((MockClientHttpRequest) request).getBodyAsString()))
+                    .andRespond(withStatus(HttpStatus.OK).contentType(APPLICATION_JSON).body("{}"));
+
+            provider.getConfig().setSkipSslValidation(false);
+            provider.getConfig().setTokenKeyUrl(null);
+            provider.getConfig().setTokenKey("verification-key");
+            identityProviderProvisioning.create(provider, IdentityZone.getUaaZoneId());
+
+            MvcResult login = mockMvc.perform(get("/login")
+                            .param("login_hint", "{\"origin\":\"" + provider.getOriginKey() + "\"}")
+                            .accept(MediaType.TEXT_HTML))
+                    .andExpect(status().isFound())
+                    .andReturn();
+            String state = UriComponentsBuilder.fromUriString(login.getResponse().getHeader("Location"))
+                    .build().getQueryParams().getFirst("state");
+            // The token response of the provider carries no token, so the login ends on the error page. What this test
+            // checks is the request that UAA sent to the token url.
+            mockMvc.perform(get("/login/callback/" + provider.getOriginKey())
+                            .param("code", "some-code")
+                            .param("state", state)
+                            .session((MockHttpSession) login.getRequest().getSession(false)))
+                    .andExpect(status().isFound())
+                    .andExpect(redirectedUrl("/oauth_error"));
+
+            assertThat(tokenRequestBody.get()).as("request received by the token url").isNotNull();
+            String clientAssertion = UriComponentsBuilder.newInstance().query(tokenRequestBody.get()).build()
+                    .getQueryParams().getFirst("client_assertion");
+            assertThat(clientAssertion).isNotNull();
+            assertThat(JWTParser.parse(clientAssertion).getJWTClaimsSet().getSubject()).isEqualTo("identity");
+        } finally {
+            environment.getPropertySources().remove(testProperties.getName());
+            nonTrustingRestTemplate.setRequestFactory(originalRequestFactory);
+            webApplicationContext.getBean(JdbcIdentityProviderProvisioning.class).deleteByOrigin(provider.getOriginKey(), IdentityZone.getUaaZoneId());
+        }
     }
 
     private void addScopeToIdentityClient(String scope) {

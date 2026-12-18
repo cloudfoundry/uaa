@@ -15,9 +15,8 @@ import static java.util.Optional.ofNullable;
 
 @Configuration
 public class LdapIntegrationConfig {
-    public static final String CONNECT_TIMEOUT_MILLIS_KEY =
-            "com.sun.jndi.ldap.connect.timeout";
-    public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofMinutes(30);
+    private static final String LDAP_CONNECT_TIMEOUT_MILLIS_KEY = "com.sun.jndi.ldap.connect.timeout";
+    private static final Duration DEFAULT_LDAP_CONNECT_TIMEOUT = Duration.ofMinutes(3);
 
     @Bean
     public ProcessLdapProperties ldapPropertyProcessor(Environment environment) {
@@ -32,10 +31,29 @@ public class LdapIntegrationConfig {
     public Map ldapProperties(Environment environment) {
         Map initialLdapProperties = new HashMap();
         initialLdapProperties.put("com.sun.jndi.ldap.connect.pool", false);
-        initialLdapProperties.put(CONNECT_TIMEOUT_MILLIS_KEY,
-                String.valueOf(DEFAULT_CONNECT_TIMEOUT.toMillis()));
+        initialLdapProperties.put(LDAP_CONNECT_TIMEOUT_MILLIS_KEY, ldapConnectTimeout());
         initialLdapProperties.put("java.naming.referral", ofNullable(environment.getProperty("ldap.base.referral")).orElse("follow"));
         return ldapPropertyProcessor(environment).process(initialLdapProperties);
+    }
+
+    private static String ldapConnectTimeout() {
+        // Per-zone LDAP environments only contain properties from the provider definition.
+        String configuredTimeout = System.getProperty(LDAP_CONNECT_TIMEOUT_MILLIS_KEY);
+        if (configuredTimeout == null) {
+            return Long.toString(DEFAULT_LDAP_CONNECT_TIMEOUT.toMillis());
+        }
+
+        String errorMessage = LDAP_CONNECT_TIMEOUT_MILLIS_KEY + " must be a positive integer in milliseconds";
+        int timeout;
+        try {
+            timeout = Integer.parseInt(configuredTimeout.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(errorMessage, e);
+        }
+        if (timeout <= 0) {
+            throw new IllegalArgumentException(errorMessage);
+        }
+        return Integer.toString(timeout);
     }
 
     @Bean

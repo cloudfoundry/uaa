@@ -29,15 +29,13 @@ public abstract class BaseLdapSocketFactory extends SSLSocketFactory {
     }
 
     @Override
-    public Socket createSocket() throws IOException {
-        return delegate.createSocket();
-    }
-
-    @Override
     public Socket createSocket(Socket socket, String s, int i, boolean b) throws IOException {
         return delegate.createSocket(socket, s, i, b);
     }
 
+    // The inherited createSocket() throws IOException. OpenJDK's LDAP provider catches it
+    // and calls this overload, giving BCJSSE the hostname. Applying the handshake read
+    // timeout after that fallback is JDK implementation behavior covered by LdapIntegrationConfigTest.
     @Override
     public Socket createSocket(String s, int i) throws IOException {
         return delegate.createSocket(s, i);

@@ -71,6 +71,35 @@ The new parameters for JWKS Trust in UAA clients are:
 * jwks_uri
 * jwks
 
+A key set that is sent to UAA must not contain the same `kid` twice (also not with the same key); such a request is
+answered with 400. This holds for the `jwks` field, for `PUT /oauth/clients/{id}/clientjwt`, and for a `jwks` inside a
+raw `client_jwt_config` on create (also when it is sent in the `additionalInformation` of the request) and on an update
+that changes the value (`PUT /oauth/clients/{id}`, `PUT /oauth/clients/tx` and the update action of
+`POST /oauth/clients/tx/modify`). A stored value that was saved earlier is not affected, and sending it back unchanged
+is accepted. A key set that is read from a `jwks_uri` or configured for a client in `uaa.yml` keeps the last key of a
+repeated `kid`, as before.
+The key set of a client is changed with `PUT /oauth/clients/{id}/clientjwt` (requiring `clients.trust`, `clients.admin`
+or the appropriate zone-admin authority). The response lists the key ids (`kids`), the `jwks_uri` and the federated
+credentials (`jwt_creds`) of the client as stored when the request finished, the same as a read of the client returns,
+except that the `jwks_uri` is listed without user information (`user:password@`). Unicode characters and existing percent
+escapes in the stored path and query are retained. The `jwks_uri` is omitted when the client has none.
+Changes of one client that arrive at the same time can replace each other; a caller compares the lists
+with the state it wants and sends the change again if needed. A `kid` confirms the key id, not the key: `ADD` keeps a
+key that is already stored under the same `kid`, and `UPDATE` replaces it. `ADD` also keeps a stored `jwks_uri`, and
+`UPDATE` replaces it. A delete of a federated credential also removes it from `jwt_creds` in the additional information
+of the client, where older UAA versions kept federated credentials. A federated-credential delete updates both stores
+atomically, so concurrent deletes cannot leave different deletions in the two stores and restore credentials when merged.
+If either stored value changes after the read, the delete reads both values again and reapplies the deletion, for up to
+five attempts. Continued conflicts return HTTP `409 Conflict` with error `conflict`; the request has applied no partial
+deletion, and the caller can retry it. The delete keeps other credentials and any JWK set or `jwks_uri`.
+A general update of a client, `PUT /oauth/clients/{id}`, changes `client_jwt_config`
+and `jwt_creds` only for admin callers, callers with `clients.admin`, and callers with `clients.trust` for their own
+client. For other callers the stored `client_jwt_config` string stays byte-for-byte unchanged, including repeated keys
+and unknown fields. A value they send is ignored, also one that repeats a `kid`, and the update is answered with 200.
+This also applies when the stored configuration cannot be read: other client fields can still be updated, and the
+response retains the raw string but omits the derived `jwks`, `jwks_uri` and `jwt_creds` fields. A supplied
+`client_jwt_config` that is not valid JSON is rejected with 400 for every caller.
+
 This should allow continuous trust between UAA to UAA communication, e.g., using own UAA instances or within a UAA using
 different zones.
 
@@ -297,8 +326,9 @@ present a certificate whose chain validates to the configured CA; no separate
 | `tls-client-auth-required-claims` | no | Map of `claimName -> requiredValue`, checked against the values produced by `tls-client-auth-claim-mappings`. A UAA extension applied in addition to the subject binding, not instead of it -- authentication fails unless every entry matches exactly. |
 | `tls-client-auth-claim-mappings` | no | List of `{field, pattern, claim}` mappings from certificate subject fields (`subject_cn`, `subject_ou`, `subject_o`) to JWT claim names. `subject_cn` and `subject_o` map their values directly; `pattern` is rejected for either, since it is applied only to `subject_ou`, where it must contain at least one capturing group -- a pattern that only matches without capturing (e.g. `space:.+` instead of `space:(.+)`) is rejected too, since it would never produce a value. Patterns use RE2/J syntax and a linear-time matcher. OU values and pattern source are limited to 256 characters, and compiled patterns to 4096 instructions. Backreferences, lookaround, Java comments mode, and counted repetitions of groups are unsupported and rejected at registration; counts on literals and character classes are allowed. Invalid or unsupported patterns in stored configuration yield no claim, so a dependent required-claim check refuses authentication. Prefer simple anchored patterns such as `^space:(.+)$`. |
 | `tls-client-auth-sub-template` | no | Template string rendered (using the mapped claim values) to produce the JWT `sub` claim. At most 256 characters; must contain at least one `{claim}` placeholder; every placeholder must name a claim declared in `tls-client-auth-claim-mappings`. |
-| `tls-client-auth-aud-templates` | no | List of template strings rendered to produce the JWT `aud` claim. Each entry is subject to the same constraints as `tls-client-auth-sub-template`: at most 256 characters, at least one `{claim}` placeholder, and every placeholder must name a declared claim. |
-| `tls-client-auth-allowed-resources` | no | List of exact [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource values (absolute URIs, no fragment) this client may request at token time via the `resource` request parameter -- see "RFC 8707 resource indicators" below. Mutually exclusive with `tls-client-auth-aud-templates`: two mechanisms for setting `aud` on one client is a footgun. Must be non-empty if present. |
+| `tls-client-auth-aud-templates` | no | List of template strings rendered to produce the JWT `aud` claim. Each entry is subject to the same constraints as `tls-client-auth-sub-template`: at most 256 characters, at least one `{claim}` placeholder, and every placeholder must name a declared claim. Mutually exclusive with both allowed-resource properties. |
+| `tls-client-auth-allowed-resources` | no | List of exact [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource values (absolute URIs, no fragment) this client may request at token time via the `resource` request parameter -- see "RFC 8707 resource indicators" below. Mutually exclusive with `tls-client-auth-allowed-resources-ref` and `tls-client-auth-aud-templates`. Must be non-empty if present. |
+| `tls-client-auth-allowed-resources-ref` | no | Name of an operator-managed allowed-resource policy in this client's identity zone. UAA resolves it for every token request, so policy changes apply without rewriting clients. Unknown or blank references are rejected during create, update, and bootstrap. Mutually exclusive with the inline list and audience templates. |
 
 Example (Gorouter-fronted; a Cloud Foundry app instance identity certificate mapped to
 `cf_instance_guid`/`app_guid`/`space_guid`/`org_guid` claims):
@@ -416,8 +446,8 @@ returns `404`. This endpoint never returns the bundle contents.
 
 #### RFC 8707 resource indicators
 
-A client configured with `tls-client-auth-allowed-resources` may pass a `resource` parameter to
-`/oauth/mtls/token`:
+A client configured with an inline `tls-client-auth-allowed-resources` list or a named policy
+reference may pass a `resource` parameter to `/oauth/mtls/token`:
 
 ```yaml
 tls-client-auth-allowed-resources:
@@ -436,6 +466,63 @@ client cannot request any resource -- an absent list authorizes nothing, it does
 an unrestricted `aud`. Requesting a value outside the list, requesting more than one resource in
 the same call, or a value that is not an absolute URI without a fragment (per the RFC) is refused
 as `invalid_target`, and no token is issued.
+
+#### Named allowed-resource policies
+
+Operators can share one allowed-resource policy across many default-zone clients:
+
+```yaml
+uaa:
+  mtls:
+    resource_policies:
+      cf-workload-federation:
+        allowed_resources:
+          - https://sts.amazonaws.com
+          - api://AzureADTokenExchange
+```
+
+Other zones configure the equivalent `config.mtls.resourcePolicies` map through the identity-zone
+API, using `allowedResources` inside each policy. Names follow the trust-bundle name rules and are
+case-sensitive. Policy lists must be non-empty; every entry must be an absolute URI without a
+fragment.
+
+```json
+{
+  "client_id": "cf:service-account:payments-worker",
+  "tls-client-auth-allowed-resources-ref": "cf-workload-federation"
+}
+```
+
+Policy definitions and references resolve only in the client's current identity zone. An unknown
+reference is rejected when a client is created, updated, or bootstrapped. UAA resolves the policy
+again during token issuance: adding a resource permits subsequent requests, removing one rejects
+subsequent requests, and removing the policy fails explicit resource requests as `invalid_target`.
+Existing tokens keep their original lifetime and audience. The inline property remains supported
+for existing clients.
+
+`PUT /oauth/clients/{id}` merges additional information into the stored client, so switching a
+client from a policy reference to an inline list must clear the reference in the same request with
+`"tls-client-auth-allowed-resources-ref": null`; otherwise the update is refused as mutually
+exclusive.
+
+#### Auditing resource requests and policy changes
+
+| Audit event | Recorded when | `data` |
+|---|---|---|
+| `MtlsResourceAuthorizationSuccess` | A requested `resource` is written into the token's `aud` | `resource`; `allowed_by` (`inline` or `policy`); `policy` when a named policy allowed it |
+| `MtlsResourceAuthorizationFailure` | A `resource` request is refused after the client authenticated | `resource`; `reason`; `policy` when the client references one |
+| `MtlsResourcePoliciesModified` | A zone's named policies change, through the identity-zone API (create or update) or the default zone's `uaa.mtls.resource_policies` at startup | `zone_id`; `added` and `removed` (policy name to resources); `modified` (per policy, resources `added` and `removed`) |
+
+The failure `reason` is one of `resource_not_permitted`, `allowed_resources_unresolved` (the
+referenced policy is missing or no longer valid), `invalid_resource`, `multiple_resources`, or
+`grant_type_not_permitted`. The client receives the same `invalid_target` in every case; the reason
+is also logged at `DEBUG` by `org.cloudfoundry.identity.uaa.oauth.token.UaaTokenEndpoint` or
+`org.cloudfoundry.identity.uaa.oauth.tls.MtlsClaimsEnhancer`, naming the client and policy but never
+the requested resource. The requested resource in an audit record is truncated to 256 characters.
+Policy changes are compared as sets of resources, so reordering a list, or a zone update that does
+not touch the policies, records no policy change. Client create, update, and delete audit records
+include `tls-client-auth-allowed-resources` or `tls-client-auth-allowed-resources-ref` when the
+client has one.
 
 #### Registering a `tls_client_auth` client
 
@@ -534,7 +621,7 @@ typed mTLS mirror does not change equality, hash codes, or set membership after 
 `uaa.mtls.enabled` defaults to `false`. With it off the feature does nothing observable. OIDC discovery includes
 `tls_client_certificate_bound_access_tokens` only when mTLS is enabled for the deployment and the zone; RFC 8705
 section 3.3 treats the omitted value as `false`. Identity-zone configuration includes `config.mtls` only once it
-differs from the default (disabled, no bundles), and a `null` value reads as that default.
+differs from the default (disabled, no bundles or resource policies), and a `null` value reads as that default.
 
 **Token enhancers.** `MtlsClaimsEnhancer` is always registered alongside other `UaaTokenEnhancer` beans. It is active
 only when deployment and zone mTLS are both enabled. It never activates refresh-claim copying, so refreshed access

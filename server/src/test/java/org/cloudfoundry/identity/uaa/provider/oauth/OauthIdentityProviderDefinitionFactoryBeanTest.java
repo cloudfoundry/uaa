@@ -15,6 +15,12 @@
 
 package org.cloudfoundry.identity.uaa.provider.oauth;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.cloudfoundry.identity.uaa.constants.ClientAuthentication;
 import org.cloudfoundry.identity.uaa.constants.OriginKeys;
@@ -23,6 +29,7 @@ import org.cloudfoundry.identity.uaa.provider.OIDCIdentityProviderDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -212,6 +219,44 @@ class OauthIdentityProviderDefinitionFactoryBeanTest {
         assertThat(((OIDCIdentityProviderDefinition) factoryBean.getProviders().getFirst().getProvider().getConfig()).getJwtClientAuthentication()).isNotNull();
         assertThat((Map<String, String>) ((OIDCIdentityProviderDefinition) factoryBean.getProviders().getFirst().getProvider().getConfig()).getJwtClientAuthentication())
                 .containsEntry("iss", "issuer");
+    }
+
+    // A provider from uaa.yml is not checked like one that is saved through the API. Each option with a reference that is
+    // not allowed is named in a warning when uaa.yml is loaded, and the provider is still loaded, so UAA starts.
+    @Test
+    void jwtClientAuthenticationReferencesNotAllowedAreNamedInAWarningWhenUaaYmlIsLoaded() {
+        Map<String, String> settings = new HashMap<>();
+        settings.put("key", "${some.other.key}");
+        settings.put("sub", "${jwt.client.sub}");
+        settings.put("cert", "${jwt.client.cert}");
+        idpDefinitionMap.put("jwtClientAuthentication", settings);
+        idpDefinitionMap.put("type", OriginKeys.OIDC10);
+        Map<String, Map> definitions = new HashMap<>();
+        definitions.put("test", idpDefinitionMap);
+        List<LogEvent> logEvents = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("jwt-client-authentication-references", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                logEvents.add(event.toImmutable());
+            }
+        };
+        appender.start();
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        context.getRootLogger().addAppender(appender);
+        try {
+            factoryBean = new OauthIDPWrapperFactoryBean(definitions);
+        } finally {
+            context.getRootLogger().removeAppender(appender);
+            appender.stop();
+        }
+
+        assertThat(factoryBean.getProviders()).hasSize(1);
+        assertThat(logEvents)
+                .filteredOn(event -> event.getLevel() == Level.WARN && OauthIDPWrapperFactoryBean.class.getName().equals(event.getLoggerName()))
+                .extracting(event -> event.getMessage().getFormattedMessage())
+                .containsExactlyInAnyOrder(
+                        "jwtClientAuthentication option [key] of the identity provider [test] in uaa.yml has a reference that is not allowed",
+                        "jwtClientAuthentication option [sub] of the identity provider [test] in uaa.yml has a reference that is not allowed");
     }
 
     @Test

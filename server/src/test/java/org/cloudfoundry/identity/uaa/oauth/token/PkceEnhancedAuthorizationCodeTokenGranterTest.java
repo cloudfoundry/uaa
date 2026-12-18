@@ -91,6 +91,19 @@ class PkceEnhancedAuthorizationCodeTokenGranterTest {
         assertThatThrownBy(() -> granter.getOAuth2Authentication((ClientDetails) requestingClient, tokenRequest)).asInstanceOf(InstanceOfAssertFactories.throwable(InvalidGrantException.class));
     }
 
+    // The message goes to the response of the token endpoint and to its log, so it leaves the verifier out.
+    @Test
+    void getOAuth2AuthenticationKeepsTheVerifierOutOfTheMessageOfAFailedVerification() throws Exception {
+        when(pkceValidationService.checkAndValidate(any(), any(), any())).thenReturn(false);
+        String codeVerifier = requestParameters.get(PkceValidationService.CODE_VERIFIER);
+
+        assertThatThrownBy(() -> granter.getOAuth2Authentication((ClientDetails) requestingClient, tokenRequest))
+                .asInstanceOf(InstanceOfAssertFactories.throwable(InvalidGrantException.class))
+                .satisfies(exception -> assertThat(exception.getHttpErrorCode()).isEqualTo(400))
+                .hasMessageStartingWith("Invalid code verifier")
+                .hasMessageNotContaining(codeVerifier);
+    }
+
     @Test
     void getOAuth2AuthenticationMethod() throws Exception {
         HashMap authMap = new HashMap();

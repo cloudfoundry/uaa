@@ -20,6 +20,7 @@ import org.cloudfoundry.identity.uaa.scim.ScimUser;
 import org.cloudfoundry.identity.uaa.scim.ScimUserAliasHandler;
 import org.cloudfoundry.identity.uaa.scim.ScimUserProvisioning;
 import org.cloudfoundry.identity.uaa.scim.endpoints.ScimUserEndpoints;
+import org.cloudfoundry.identity.uaa.scim.event.GroupModifiedEvent;
 import org.cloudfoundry.identity.uaa.scim.exception.InvalidPasswordException;
 import org.cloudfoundry.identity.uaa.scim.exception.MemberNotFoundException;
 import org.cloudfoundry.identity.uaa.scim.exception.ScimResourceAlreadyExistsException;
@@ -59,8 +60,6 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
@@ -98,6 +97,9 @@ import static org.mockito.Mockito.when;
 @WithDatabaseContext
 class ScimUserBootstrapTests {
 
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
     private JdbcScimUserProvisioning jdbcScimUserProvisioning;
     private JdbcScimGroupProvisioning jdbcScimGroupProvisioning;
     private JdbcScimGroupMembershipManager jdbcScimGroupMembershipManager;
@@ -122,7 +124,7 @@ class ScimUserBootstrapTests {
         identityZoneManager = new IdentityZoneManagerImpl();
         identityZoneProvisioning = new JdbcIdentityZoneProvisioning(jdbcTemplate);
         jdbcScimUserProvisioning = spy(new JdbcScimUserProvisioning(namedJdbcTemplate, pagingListFactory, passwordEncoder,
-                identityZoneManager, identityZoneProvisioning, new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true));
+                identityZoneManager, identityZoneProvisioning, new SimpleSearchQueryConverter(), new SimpleSearchQueryConverter(), new TimeServiceImpl(), true, transactionTemplate));
         DbUtils dbUtils = new DbUtils();
         jdbcScimGroupProvisioning = new JdbcScimGroupProvisioning(namedJdbcTemplate, pagingListFactory, dbUtils);
         jdbcScimGroupMembershipManager = new JdbcScimGroupMembershipManager(
@@ -140,7 +142,7 @@ class ScimUserBootstrapTests {
                 scimUserAliasHandler,
                 jdbcScimUserProvisioning,
                 identityZoneManager,
-                null, // not required since alias is disabled
+                transactionTemplate,
                 false
         );
         scimUserEndpoints = new ScimUserEndpoints(
@@ -156,7 +158,7 @@ class ScimUserBootstrapTests {
                 jdbcScimGroupMembershipManager,
                 scimUserService,
                 null,
-                null,
+                transactionTemplate,
                 false,
                 5
         );
@@ -575,16 +577,11 @@ class ScimUserBootstrapTests {
 
     private ScimUserService buildScimUserServiceAliasEnabled() {
         final ScimUserAliasHandler aliasHandlerAliasEnabled = buildScimUserAliasHandlerAliasEnabled();
-        final TransactionTemplate txTemplate = mock(TransactionTemplate.class);
-        when(txTemplate.execute(any())).then(invocationOnMock -> {
-            final TransactionCallback<?> action = invocationOnMock.getArgument(0);
-            return action.doInTransaction(mock(TransactionStatus.class));
-        });
         return new ScimUserService(
                 aliasHandlerAliasEnabled,
                 jdbcScimUserProvisioning,
                 identityZoneManager,
-                txTemplate,
+                transactionTemplate,
                 true
         );
     }
@@ -1022,8 +1019,23 @@ class ScimUserBootstrapTests {
         validateAuthoritiesCreated(add ? externalAuthorities : new String[0], userAuthorities, origin, created, jdbcScimGroupMembershipManager);
 
         externalAuthorities = new String[]{"extTest1", "extTest2"};
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        bootstrap.setApplicationEventPublisher(publisher);
         bootstrap.onApplicationEvent(new ExternalGroupAuthorizationEvent(user, false, getAuthorities(externalAuthorities), add));
         validateAuthoritiesCreated(add ? externalAuthorities : new String[0], userAuthorities, origin, created, jdbcScimGroupMembershipManager);
+        if (add) {
+            ArgumentCaptor<ApplicationEvent> captor = ArgumentCaptor.forClass(ApplicationEvent.class);
+            verify(publisher).publishEvent(captor.capture());
+            assertThat(captor.getValue()).isInstanceOfSatisfying(GroupModifiedEvent.class, event -> {
+                ScimGroup removedGroup = jdbcScimGroupProvisioning.getByName("extTest3", IdentityZone.getUaaZoneId());
+                assertThat(event.getGroupId()).isEqualTo(removedGroup.getId());
+                assertThat(event.getMembers()).isEmpty();
+                assertThat(jdbcScimGroupMembershipManager.getMembers(removedGroup.getId(), false, IdentityZone.getUaaZoneId()))
+                        .isEmpty();
+            });
+        } else {
+            verify(publisher, never()).publishEvent(any(ApplicationEvent.class));
+        }
     }
 
     private static void validateAuthoritiesCreated(

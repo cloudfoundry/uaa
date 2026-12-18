@@ -89,7 +89,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.util.Base64.getDecoder;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptyMap;
 import static java.util.Objects.isNull;
@@ -888,10 +887,10 @@ public class LoginInfoEndpoint {
 
     @PostMapping(value = "/autologin")
     @ResponseBody
-    public AutologinResponse generateAutologinCode(@RequestBody AutologinRequest request,
-            @RequestHeader(value = "Authorization", required = false) String auth) {
+    public AutologinResponse generateAutologinCode(@RequestBody AutologinRequest request, Authentication clientAuthentication) {
 
-        if (auth == null || (!auth.startsWith("Basic"))) {
+        // The filter chain of /autologin has authenticated the client from the Basic header, with the decoded id.
+        if (clientAuthentication == null || !clientAuthentication.isAuthenticated()) {
             throw new BadCredentialsException("No basic authorization client information in request");
         }
 
@@ -908,14 +907,7 @@ public class LoginInfoEndpoint {
             userAuthentication = authenticationManager.authenticate(new AuthzAuthenticationRequest(username, password, null));
         }
 
-        String base64Credentials = auth.substring("Basic".length()).trim();
-        String credentials = new String(getDecoder().decode(base64Credentials.getBytes()), UTF_8);
-        // credentials = username:password
-        final String[] values = credentials.split(":", 2);
-        if (values.length == 0) {
-            throw new BadCredentialsException("Invalid authorization header.");
-        }
-        String clientId = values[0];
+        String clientId = clientAuthentication.getName();
         Map<String, String> codeData = new HashMap<>();
         codeData.put(CLIENT_ID_PARAMETER, clientId);
         codeData.put(USERNAME_PARAMETER, username);

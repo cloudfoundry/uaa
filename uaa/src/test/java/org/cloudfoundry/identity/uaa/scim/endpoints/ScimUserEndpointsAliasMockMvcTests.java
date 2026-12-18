@@ -43,6 +43,7 @@ import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 import static org.cloudfoundry.identity.uaa.constants.OriginKeys.OIDC10;
+import static org.cloudfoundry.identity.uaa.constants.OriginKeys.UAA;
 import static org.cloudfoundry.identity.uaa.scim.ScimUser.Group.Type.DIRECT;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -50,6 +51,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @DefaultTestContext
@@ -747,6 +749,107 @@ class ScimUserEndpointsAliasMockMvcTests extends AliasMockMvcTestBase {
                     // updating the user should fail - the dangling reference cannot be fixed
                     userWithDanglingRef.setUserName("some-new-username");
                     shouldRejectUpdate(method, zone1, userWithDanglingRef, HttpStatus.UNPROCESSABLE_ENTITY);
+                }
+
+                @Test
+                void shouldKeepActiveAndVerifiedOfUserAndAlias_PatchOmitsThem_UaaToCustomZone() throws Throwable {
+                    shouldKeepActiveAndVerifiedOfUserAndAlias_PatchOmitsThem(uaaZone, customZone);
+                }
+
+                @Test
+                void shouldKeepActiveAndVerifiedOfUserAndAlias_PatchOmitsThem_CustomToUaaZone() throws Throwable {
+                    shouldKeepActiveAndVerifiedOfUserAndAlias_PatchOmitsThem(customZone, uaaZone);
+                }
+
+                private void shouldKeepActiveAndVerifiedOfUserAndAlias_PatchOmitsThem(
+                        final IdentityZone zone1,
+                        final IdentityZone zone2
+                ) throws Throwable {
+                    final ScimUser createdScimUser = executeWithTemporarilyEnabledAliasFeature(
+                            aliasFeatureEnabled,
+                            () -> createIdpAndUserWithAlias(zone1, zone2)
+                    );
+
+                    final Optional<ScimUser> aliasUserOpt = readUserFromZoneIfExists(
+                            createdScimUser.getAliasId(),
+                            zone2.getId()
+                    );
+                    assertThat(aliasUserOpt).isPresent();
+                    final ScimUser aliasUser = aliasUserOpt.get();
+                    aliasUser.setActive(false);
+                    aliasUser.setVerified(false);
+                    updateUserViaDb(aliasUser, zone2.getId());
+
+                    createdScimUser.setActive(false);
+                    createdScimUser.setVerified(false);
+                    final ScimUser inactiveScimUser = updateUserViaDb(createdScimUser, zone1.getId());
+
+                    final MvcResult result = mockMvc.perform(patch("/Users/" + inactiveScimUser.getId())
+                                    .header("Authorization", "Bearer " + getAccessTokenForZone(zone1.getId()))
+                                    .header(IdentityZoneSwitchingFilter.HEADER, zone1.getSubdomain())
+                                    .header("If-Match", inactiveScimUser.getVersion())
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"name\":{\"givenName\":\"Jane\"}}"))
+                            .andReturn();
+                    assertThat(result.getResponse().getStatus()).isEqualTo(HttpStatus.OK.value());
+                    final ScimUser patchedScimUser = JsonUtils.readValue(
+                            result.getResponse().getContentAsString(),
+                            ScimUser.class
+                    );
+                    assertThat(patchedScimUser.getGivenName()).isEqualTo("Jane");
+                    assertThat(patchedScimUser.isActive()).isFalse();
+                    assertThat(patchedScimUser.isVerified()).isFalse();
+
+                    final Optional<ScimUser> patchedAliasUserOpt = readUserFromZoneIfExists(
+                            createdScimUser.getAliasId(),
+                            zone2.getId()
+                    );
+                    assertThat(patchedAliasUserOpt).isPresent();
+                    final ScimUser patchedAliasUser = patchedAliasUserOpt.get();
+                    assertThat(patchedAliasUser.getGivenName()).isEqualTo("Jane");
+                    assertThat(patchedAliasUser.isActive()).isFalse();
+                    assertThat(patchedAliasUser.isVerified()).isFalse();
+                }
+            }
+
+            @Nested
+            class SelfEdit {
+                @ParameterizedTest
+                @EnumSource(value = HttpMethodEnum.class, names = {"PUT", "PATCH"})
+                void shouldReject_AliasZidSetByUserWithoutScimWrite_UaaToCustomZone(final HttpMethodEnum method) throws Throwable {
+                    final ScimUser createdScimUser = createScimUser(
+                            uaaZone,
+                            buildScimUser(UAA, uaaZone.getId(), null, null)
+                    );
+                    final String selfToken = MockMvcUtils.getUserOAuthAccessToken(
+                            mockMvc,
+                            "cf",
+                            "",
+                            createdScimUser.getUserName(),
+                            "some-password",
+                            "openid"
+                    );
+
+                    createdScimUser.setAliasZid(customZone.getId());
+                    final MockHttpServletRequestBuilder requestBuilder = switch (method) {
+                        case PUT -> put("/Users/" + createdScimUser.getId())
+                                .content(JsonUtils.writeValueAsString(createdScimUser));
+                        case PATCH -> patch("/Users/" + createdScimUser.getId())
+                                .content("{\"aliasZid\": \"%s\"}".formatted(customZone.getId()));
+                        default -> throw new IllegalArgumentException("Encountered invalid HTTP method: " + method);
+                    };
+                    mockMvc.perform(requestBuilder
+                                    .header("Authorization", "Bearer " + selfToken)
+                                    .header("If-Match", createdScimUser.getVersion())
+                                    .contentType(APPLICATION_JSON))
+                            .andExpect(status().isForbidden())
+                            .andExpect(jsonPath("$.error").value("invalid_self_edit"));
+
+                    final Optional<ScimUser> storedUser = readUserFromZoneIfExists(createdScimUser.getId(), uaaZone.getId());
+                    assertThat(storedUser).isPresent();
+                    assertThat(storedUser.get().getAliasId()).isNull();
+                    assertThat(storedUser.get().getAliasZid()).isNull();
+                    assertThat(readUserFromZoneByUsername(createdScimUser.getUserName(), customZone)).isEmpty();
                 }
             }
 

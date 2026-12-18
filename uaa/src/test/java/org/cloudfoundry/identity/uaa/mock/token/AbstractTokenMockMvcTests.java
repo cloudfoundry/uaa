@@ -472,7 +472,7 @@ public abstract class AbstractTokenMockMvcTests {
             claims.setSub(client.getClientId());
             claims.setIss(client.getClientId());
             claims.setJti(UUID.randomUUID().toString().replace("-", ""));
-            claims.setIat((int) Instant.now().minusSeconds(120).getEpochSecond());
+            claims.setIat(Instant.now().minusSeconds(120).getEpochSecond());
             claims.setExp(Instant.now().plusSeconds(300).getEpochSecond());
             return signingKeyInfo.verifierCertificate().isPresent() ?
                     JwtHelper.encodePlusX5t(claims.getClaimMap(), signingKeyInfo, signingKeyInfo.verifierCertificate().orElseThrow()).getEncoded() :

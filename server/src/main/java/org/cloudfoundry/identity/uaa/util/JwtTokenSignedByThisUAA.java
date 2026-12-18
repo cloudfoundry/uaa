@@ -19,7 +19,6 @@ import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoService;
 import org.cloudfoundry.identity.uaa.oauth.TokenRevokedException;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidTokenException;
-import org.cloudfoundry.identity.uaa.oauth.common.exceptions.UnauthorizedClientException;
 import org.cloudfoundry.identity.uaa.oauth.jwt.ChainedSignatureVerifier;
 import org.cloudfoundry.identity.uaa.oauth.jwt.Jwt;
 import org.cloudfoundry.identity.uaa.oauth.jwt.JwtHelper;
@@ -131,7 +130,7 @@ public abstract class JwtTokenSignedByThisUAA {
             this.tokenJwt.verifySignature(verifier);
         } catch (RuntimeException ex) {
             logger.debug("Invalid token (could not verify signature)", ex);
-            throw new InvalidTokenException("Could not verify token signature.", new UnauthorizedClientException(token));
+            throw new InvalidTokenException("Could not verify token signature.", ex);
         }
         return this;
     }

@@ -579,6 +579,10 @@ uaa:
         - GET
         - HEAD
         - OPTIONS
+  # Set to true to serve the runtime cryptography inventory at GET /cbom.
+  # Access requires a uaa.admin token issued by the default identity zone.
+  cbom:
+    enabled: false
 
 #smtp:
 #  host: localhost

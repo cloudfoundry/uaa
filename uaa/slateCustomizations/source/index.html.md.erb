@@ -211,6 +211,30 @@ _Response Fields_
 
 <%= render('TokenEndpointDocs/getTokenUsingAuthCodeGrantWithClientAssertion/response-fields.md') %>
 
+### Invalid Stored Authorization Code
+
+If an authorization code's stored JSON cannot be parsed or fails deserialization validation, `/oauth/token` returns
+HTTP 400 with `error` set to `invalid_grant` and the generic description `Invalid authorization code`.
+This includes missing required request fields, such as `oauth2Request.approved`, and invalid field types or collection entries.
+The response does not include stored authentication data or parser details. The failed code is consumed;
+obtain a new authorization code rather than retrying the same code.
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/http-request.md') %>
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/http-response.md') %>
+
+_Request Parameters_
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/form-parameters.md') %>
+
+_Response Fields_
+
+<%= render('TokenEndpointDocs/malformedStoredAuthorizationCode/response-fields.md') %>
+
+The same response is returned for a stored JSON object missing the required approval flag:
+
+<%= render('TokenEndpointDocs/incompleteStoredAuthorizationCode/http-request.md') %>
+<%= render('TokenEndpointDocs/incompleteStoredAuthorizationCode/http-response.md') %>
+
 ## Client Credentials Grant
 
 ### Form Authentication
@@ -949,7 +973,7 @@ _Response Fields_
 # Introspect Token
 
 <aside class="notice">
-  New in UAA 74.2.0: `/introspect` will now accept a client_credentials access_token with `uaa.resource` scope
+  New in UAA 74.2.0: `/introspect` will now accept a client_credentials access_token with `uaa.resource` authority
 </aside>
 
 Introspect token endpoint is [RFC-7662](https://tools.ietf.org/html/rfc7662) compliant. Active flag is responsible for showing the validity of the token and not the HTTP status code.
@@ -1688,9 +1712,56 @@ _Error Codes_
 | 422        | Unprocessable Entity - Invalid config                                 |
 
 
+# Approval Updates
+
+`PUT /approvals` and `PUT /approvals/{clientId}` require a user access token with `oauth.approvals` scope.
+The request body is a non-null array of approval objects. A root JSON `null` or a null entry, including one after
+valid entries, is rejected with HTTP 400 before existing approvals are revoked or new approvals are stored.
+An empty array is valid and revokes the caller's approvals for the selected endpoint.
+
+## Null Approval Body
+
+<%= render('ApprovalsEndpointDocs/null_approval_body_all/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_body_all/http-response.md') %>
+
+The client-specific endpoint also rejects a root JSON `null`:
+
+<%= render('ApprovalsEndpointDocs/null_approval_body_client/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_body_client/http-response.md') %>
+
+## Invalid Approval Array
+
+<%= render('ApprovalsEndpointDocs/null_approval_all/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_all/http-response.md') %>
+
+_Request Headers_
+
+<%= render('ApprovalsEndpointDocs/null_approval_all/request-headers.md') %>
+
+## Invalid Client Approval Array
+
+<%= render('ApprovalsEndpointDocs/null_approval_client/http-request.md') %>
+<%= render('ApprovalsEndpointDocs/null_approval_client/http-response.md') %>
+
 # Users
 
 Users can be queried, created and updated via the `/Users` endpoint.
+
+Create, update, and patch request bodies must be JSON objects. A root JSON `null` is rejected with HTTP 400
+during JSON binding.
+
+For create, update, and patch requests, explicitly null `active` or `verified` fields are rejected with HTTP 400.
+When present, `emails`, `groups`, and `approvals` must be non-null arrays containing non-null objects.
+Empty arrays are accepted by JSON binding; endpoint validation still applies, such as requiring an email on creation.
+
+## Null Request Bodies
+
+<%= render('ScimUserEndpointDocs/root_null_user_create/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_create/http-response.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_update/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_update/http-response.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_patch/http-request.md') %>
+<%= render('ScimUserEndpointDocs/root_null_user_patch/http-response.md') %>
 
 ## Get
 
@@ -1848,15 +1919,27 @@ _Response Fields_
 
 <%= render('ScimUserEndpointDocs/update_user/response-fields.md') %>
 
+An explicitly null flag is rejected during JSON binding:
+
+<%= render('ScimUserEndpointDocs/update_user_rejects_null_flag/http-request.md') %>
+<%= render('ScimUserEndpointDocs/update_user_rejects_null_flag/http-response.md') %>
+
 _Error Codes_
 
 | Error Code | Description                                                                                                               |
 |------------|---------------------------------------------------------------------------------------------------------------------------|
 | 400        | Bad Request - Invalid JSON format or missing fields; trying to update user with alias while `aliasEntitiesEnabled` is off |
 | 401        | Unauthorized - Invalid token                                                                                              |
-| 403        | Forbidden - Insufficient scope (`scim.write` is required to update a user)                                                |
+| 403        | Forbidden - Insufficient scope, or `invalid_self_edit` when a user changes or removes their own `aliasId`/`aliasZid`     |
 | 404        | Not Found - User id not found                                                                                             |
 | 422        | Unprocessable Entity - error occurred during creation or update of alias                                                  |
+
+An invalid alias value on an administrative update returns `400`; an attempted alias change or removal in a self-edit
+returns `403` with `error` set to `invalid_self_edit` (only givenName and familyName may be changed in a self-edit):
+
+<%= render('ScimUserEndpointDocs/update_user_invalid_self_edit/http-response.md') %>
+
+<%= render('ScimUserEndpointDocs/update_user_invalid_self_edit/response-fields.md') %>
 
 >Example using uaac to view users:
 
@@ -1896,8 +1979,15 @@ _Error Codes_
 |------------|---------------------------------------------------------------------------------------------------------------------------|
 | 400        | Bad Request - Invalid JSON format or missing fields; trying to update user with alias while `aliasEntitiesEnabled` is off |
 | 401        | Unauthorized - Invalid token                                                                                              |
-| 403        | Forbidden - Insufficient scope (`scim.write` is required to update a user)                                                |
+| 403        | Forbidden - Insufficient scope, or `invalid_self_edit` when a user changes or removes their own `aliasId`/`aliasZid`     |
 | 404        | Not Found - User id not found                                                                                             |
+
+An invalid alias value on an administrative patch returns `400`; an attempted alias change or removal in a self-edit
+returns `403` with `error` set to `invalid_self_edit` (only givenName and familyName may be changed in a self-edit):
+
+<%= render('ScimUserEndpointDocs/patch_user_invalid_self_edit/http-response.md') %>
+
+<%= render('ScimUserEndpointDocs/patch_user_invalid_self_edit/response-fields.md') %>
 
 >Example using uaac to patch users:
 
@@ -2631,6 +2721,51 @@ _Response Fields_
 
 <%= render('ClientAdminEndpointDocs/updateClient/response-fields.md') %>
 
+## Update Restricted Client
+
+`PUT /oauth/clients/restricted/{client_id}` updates a client that cannot have UAA administrative scopes or authorities.
+It requires `clients.write`, `clients.admin`, or UAA/zone-admin authority, including when `client_id` is `secret` or
+`clientjwt`. These are client-detail updates, not secret-change or JWT-trust operations; `clients.secret` and
+`clients.trust` alone do not authorize them. These requirements apply to both subdomain-based and `/z/{subdomain}`
+zone-path requests. Restricted-client creation at `POST /oauth/clients/restricted` uses the same write requirement.
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/curl-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/http-response.md') %>
+
+_Path Parameters_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/path-parameters.md') %>
+
+_Request Headers_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/request-headers.md') %>
+
+_Request Fields_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/request-fields.md') %>
+
+_Response Fields_
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret/response-fields.md') %>
+
+The same update succeeds for a client named `clientjwt` with `clients.write`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt/http-response.md') %>
+
+### Insufficient Scope
+
+A token containing only `clients.secret` receives HTTP 403 when updating the restricted client named `secret`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret-forbidden/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-secret-forbidden/http-response.md') %>
+
+A token containing only `clients.trust` also receives HTTP 403 when updating the restricted client named `clientjwt`:
+
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt-forbidden/http-request.md') %>
+<%= render('ClientAdminEndpointDocs/updateRestrictedClient-clientjwt-forbidden/http-response.md') %>
+
 ## Delete
 
 <%= render('ClientAdminEndpointDocs/deleteClient/curl-request.md') %>
@@ -2712,6 +2847,10 @@ _Request Headers_
 _Request Fields_
 
 <%= render('ClientAdminEndpointDocs/changeClientJwt/request-fields.md') %>
+
+_Response Fields_
+
+<%= render('ClientAdminEndpointDocs/changeClientJwt/response-fields.md') %>
 
 ## List
 
@@ -2961,6 +3100,49 @@ _Request Headers_
 _Response Fields_
 
 <%= render('RateLimitingStatusEndpointDocs/getRateLimitingStatus/response-fields.md') %>
+
+## Cryptography Bill of Materials
+
+`GET /cbom` returns a CycloneDX 1.7 JSON inventory for the UAA. Enable the endpoint with
+`uaa.cbom.enabled: true`. It is disabled by default.
+
+Send a bearer token issued by the default identity zone with the `uaa.admin` scope in the
+`Authorization` header. Call the default-zone endpoint even when inspecting other zones.
+Each successful read produces a `CryptoInventoryRead` audit event.
+
+<%= render('CbomEndpointDocs/getCbom/curl-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-request.md') %>
+<%= render('CbomEndpointDocs/getCbom/http-response.md') %>
+
+### Request Headers
+
+<%= render('CbomEndpointDocs/getCbom/request-headers.md') %>
+
+### Response Headers
+
+<%= render('CbomEndpointDocs/getCbom/response-headers.md') %>
+
+### Response Fields
+
+<%= render('CbomEndpointDocs/getCbom/response-fields.md') %>
+
+Cryptographic components carry `cryptoProperties` describing an algorithm, certificate, or key metadata.
+Key properties such as `uaa:usage` and `uaa:zone-id` identify where UAA uses a key.
+Follow `uaa:usage-algorithm-ref` to the algorithm component's `bom-ref` when the usage algorithm is known.
+A certificate's `relatedCryptographicAssets` links to its signature algorithm and subject public key.
+The CBOM reports metadata and excludes raw key values.
+
+### Error Responses
+
+| Status | Condition |
+| --- | --- |
+| `401 Unauthorized` | A valid bearer token for the request's zone is missing. |
+| `403 Forbidden` | The token lacks the required default-zone authority. |
+| `404 Not Found` | An authorized request reaches the endpoint while disabled or after a switch to another zone. |
+| `406 Not Acceptable` | The request accepts only an unsupported CycloneDX version. |
+
+<%= render('CbomEndpointDocs/unauthorized/http-response.md') %>
+<%= render('CbomEndpointDocs/forbidden/http-response.md') %>
 
 ## Passcode
 

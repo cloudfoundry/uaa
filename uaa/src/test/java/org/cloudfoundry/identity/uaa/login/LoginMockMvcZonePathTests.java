@@ -2977,6 +2977,57 @@ public class LoginMockMvcZonePathTests {
                 .andExpect(redirectedUrl("home"));
     }
 
+    // The client id in the Basic header is form-urlencoded (RFC 6749 section 2.3.1); the code carries the decoded id.
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void autologin_with_urlencoded_client_id_in_basic_header_RedirectsToHome(ZoneResolutionMode mode) throws Exception {
+        String subdomain = new AlphanumericRandomValueStringGenerator(24).generate().toLowerCase(Locale.ROOT);
+        IdentityZone zone = MockMvcUtils.createOtherIdentityZone(subdomain, mockMvc, webApplicationContext, false, IdentityZoneHolder.getCurrentZoneId());
+        ScimUser marissa = new ScimUser(null, "marissa", "Test", "User");
+        marissa.setPrimaryEmail("marissa@test.org");
+        marissa.setOrigin(UAA);
+        scimUserProvisioning.createUser(marissa, "koala", zone.getId());
+        MockMvcUtils.PredictableGenerator predictableGenerator = new MockMvcUtils.PredictableGenerator();
+        jdbcExpiringCodeStore.setGenerator(predictableGenerator);
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, "/autologin")
+                        .header("Authorization", "Basic " + new String(ENCODER.encode("%61dmin:admin-secret".getBytes())))
+                        .header("X-CF-ENCODED-CREDENTIALS", "true")
+                        .contentType(APPLICATION_FORM_URLENCODED)
+                        .content("username=marissa&password=koala"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.GET, "/autologin")
+                        .param("code", "test" + predictableGenerator.counter.get())
+                        .param("client_id", "admin"))
+                .andExpect(redirectedUrl("home"));
+    }
+
+    // The scheme of the Authorization header is case-insensitive; the client filter of the chain accepts "basic".
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void autologin_with_lowercase_basic_scheme_RedirectsToHome(ZoneResolutionMode mode) throws Exception {
+        String subdomain = new AlphanumericRandomValueStringGenerator(24).generate().toLowerCase(Locale.ROOT);
+        IdentityZone zone = MockMvcUtils.createOtherIdentityZone(subdomain, mockMvc, webApplicationContext, false, IdentityZoneHolder.getCurrentZoneId());
+        ScimUser marissa = new ScimUser(null, "marissa", "Test", "User");
+        marissa.setPrimaryEmail("marissa@test.org");
+        marissa.setOrigin(UAA);
+        scimUserProvisioning.createUser(marissa, "koala", zone.getId());
+        MockMvcUtils.PredictableGenerator predictableGenerator = new MockMvcUtils.PredictableGenerator();
+        jdbcExpiringCodeStore.setGenerator(predictableGenerator);
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.POST, "/autologin")
+                        .header("Authorization", "basic " + new String(ENCODER.encode("admin:admin-secret".getBytes())))
+                        .contentType(APPLICATION_FORM_URLENCODED)
+                        .content("username=marissa&password=koala"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(mode.createRequestBuilder(zone.getSubdomain(), HttpMethod.GET, "/autologin")
+                        .param("code", "test" + predictableGenerator.counter.get())
+                        .param("client_id", "admin"))
+                .andExpect(redirectedUrl("home"));
+    }
+
     @ParameterizedTest
     @EnumSource(ZoneResolutionMode.class)
     void autologin_with_validCode_and_formencoded_RedirectsToHome(ZoneResolutionMode mode) throws Exception {

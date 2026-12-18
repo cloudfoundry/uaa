@@ -281,6 +281,32 @@ class DeprecatedUaaTokenServicesTests {
 
     @MethodSource("data")
     @ParameterizedTest(name = "{index}: {0}")
+    void refresh_token_limit_breaks_issued_at_ties_by_token_id(TestTokenEnhancer enhancer) {
+        initDeprecatedUaaTokenServicesTests(enhancer);
+        String currentZoneId = IdentityZoneHolder.get().getId();
+        IdentityZoneHolder.get().getConfig().getTokenPolicy().setMaxSessionLimit(2);
+        IdentityZoneHolder.get().getConfig().getTokenPolicy().setRefreshTokenFormat(OPAQUE.getStringValue());
+        RevocableToken higherId = new RevocableToken().setTokenId("z-token").setClientId("clientId").setUserId("userId")
+                .setResponseType(RevocableToken.TokenType.REFRESH_TOKEN).setIssuedAt(1000L);
+        RevocableToken lowerId = new RevocableToken().setTokenId("a-token").setClientId("clientId").setUserId("userId")
+                .setResponseType(RevocableToken.TokenType.REFRESH_TOKEN).setIssuedAt(1000L);
+        when(tokenProvisioning.getUserTokens("userId", "clientId", currentZoneId))
+                .thenReturn(Arrays.asList(higherId, lowerId));
+
+        tokenServices.persistRevocableToken("id",
+                persistToken,
+                new CompositeExpiringOAuth2RefreshToken("refresh-token-value", expiration, ""),
+                "clientId",
+                "userId",
+                true,
+                true, null);
+
+        verify(tokenProvisioning).delete("a-token", -1, currentZoneId);
+        verify(tokenProvisioning, never()).delete("z-token", -1, currentZoneId);
+    }
+
+    @MethodSource("data")
+    @ParameterizedTest(name = "{index}: {0}")
     void refresh_token_limit_is_applied_per_user_and_client(TestTokenEnhancer enhancer) {
         initDeprecatedUaaTokenServicesTests(enhancer);
         String currentZoneId = IdentityZoneHolder.get().getId();

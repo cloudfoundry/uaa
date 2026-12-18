@@ -13,6 +13,9 @@ import org.cloudfoundry.identity.uaa.zone.MultitenancyFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -489,6 +492,102 @@ class ScimUserUpdateDiffTest {
             @Test
             void isAllowedToUpdateField_BecauseThePrimaryEmailDidNotChangeAndOnlyThePrimaryEmailActuallyGetsStored() {
                 assertUpdateIsAllowed();
+            }
+        }
+    }
+
+    @Nested
+    class WhenUpdatingAliasProperties {
+        private static final String ALIAS_ID = "alias-id";
+        private static final String ALIAS_ZID = "alias-zid";
+
+        @Test
+        void settingAliasZid_isNotAllowed() {
+            scimUserFromRequest.setAliasZid(ALIAS_ZID);
+            assertUpdateIsNotAllowed();
+        }
+
+        @Test
+        void settingAliasId_isNotAllowed() {
+            scimUserFromRequest.setAliasId(ALIAS_ID);
+            assertUpdateIsNotAllowed();
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" "})
+        void blankAliasPropertiesWhenNoneAreStored_isAllowed(String blank) {
+            scimUserFromRequest.setAliasId(blank);
+            scimUserFromRequest.setAliasZid(blank);
+            assertUpdateIsAllowed();
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" "})
+        void omittedAliasPropertiesWhenBlankOnesAreStored_isAllowed(String blank) {
+            scimUserFromDB.setAliasId(blank);
+            scimUserFromDB.setAliasZid(blank);
+            assertUpdateIsAllowed();
+        }
+
+        @Nested
+        class WhenTheUserAlreadyHasAnAlias {
+            @BeforeEach
+            void setup() {
+                scimUserFromDB.setAliasId(ALIAS_ID);
+                scimUserFromDB.setAliasZid(ALIAS_ZID);
+                scimUserFromRequest.setAliasId(ALIAS_ID);
+                scimUserFromRequest.setAliasZid(ALIAS_ZID);
+            }
+
+            @Test
+            void keepingTheAliasProperties_isAllowed() {
+                assertUpdateIsAllowed();
+            }
+
+            @Test
+            void changingAliasZid_isNotAllowed() {
+                scimUserFromRequest.setAliasZid("other-zid");
+                assertUpdateIsNotAllowed();
+            }
+
+            @Test
+            void changingAliasId_isNotAllowed() {
+                scimUserFromRequest.setAliasId("other-id");
+                assertUpdateIsNotAllowed();
+            }
+
+            @Test
+            void omittingTheAliasProperties_isNotAllowed() {
+                scimUserFromRequest.setAliasId(null);
+                scimUserFromRequest.setAliasZid(null);
+                assertUpdateIsNotAllowed();
+            }
+
+            @ParameterizedTest
+            @NullAndEmptySource
+            @ValueSource(strings = {" "})
+            void blankingTheAliasProperties_isNotAllowed(String blank) {
+                scimUserFromRequest.setAliasId(blank);
+                scimUserFromRequest.setAliasZid(blank);
+                assertUpdateIsNotAllowed();
+            }
+
+            @ParameterizedTest
+            @NullAndEmptySource
+            @ValueSource(strings = {" "})
+            void blankingOnlyAliasId_isNotAllowed(String blank) {
+                scimUserFromRequest.setAliasId(blank);
+                assertUpdateIsNotAllowed();
+            }
+
+            @ParameterizedTest
+            @NullAndEmptySource
+            @ValueSource(strings = {" "})
+            void blankingOnlyAliasZid_isNotAllowed(String blank) {
+                scimUserFromRequest.setAliasZid(blank);
+                assertUpdateIsNotAllowed();
             }
         }
     }

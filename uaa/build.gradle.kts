@@ -89,6 +89,7 @@ dependencies {
     testImplementation(libs.seleniumRemoteDriver)
     testImplementation(libs.seleniumHttp)
     testImplementation(libs.orgJson)
+    testImplementation(libs.cyclonedxCore)
     testImplementation(libs.springBootStarterLog4j2)
     testImplementation(libs.springContextSupport)
     testImplementation(libs.springSessionJdbc)

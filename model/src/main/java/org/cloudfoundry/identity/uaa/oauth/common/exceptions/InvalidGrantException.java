@@ -15,6 +15,10 @@ public class InvalidGrantException extends ClientAuthenticationException {
         super(msg);
     }
 
+    public InvalidGrantException(String msg, Throwable cause) {
+        super(msg, cause);
+    }
+
     @Override
     public String getOAuth2ErrorCode() {
         return INVALID_GRANT;

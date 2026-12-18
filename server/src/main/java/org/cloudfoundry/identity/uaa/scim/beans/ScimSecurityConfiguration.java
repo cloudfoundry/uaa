@@ -100,14 +100,14 @@ class ScimSecurityConfiguration {
                 .authorizeHttpRequests( auth -> {
                     auth.requestMatchers("/Groups/zones").access(anyOf(true).hasScope("scim.zones"));
                     auth.requestMatchers("/Groups/zones/**").access(anyOf(true).hasScope("scim.zones"));
-                    auth.requestMatchers(HttpMethod.GET, "/Groups/External").access(anyOf(true).hasScope("scim.read").isZoneAdmin());
-                    auth.requestMatchers(HttpMethod.POST, "/Groups/External").access(anyOf(true).hasScope("scim.write").isZoneAdmin());
+                    auth.requestMatchers(HttpMethod.GET, "/Groups/External", "/Groups/External/").access(anyOf(true).hasScope("scim.read").isZoneAdmin());
+                    auth.requestMatchers(HttpMethod.POST, "/Groups/External", "/Groups/External/").access(anyOf(true).hasScope("scim.write").isZoneAdmin());
+                    auth.requestMatchers(HttpMethod.POST, "/Groups", "/Groups/").access(anyOf(true).hasScope("scim.write").isZoneAdmin());
                     auth.requestMatchers(HttpMethod.DELETE, "/Groups/**").access(anyOf(true).hasScope("scim.write").isZoneAdmin());
                     auth.requestMatchers(HttpMethod.PUT, "/Groups/**").access(anyOf(true).hasScope("scim.write", "groups.update").isZoneAdmin());
                     auth.requestMatchers(HttpMethod.POST, "/Groups/**").access(anyOf(true).hasScope("scim.write", "groups.update").isZoneAdmin());
                     auth.requestMatchers(HttpMethod.GET, "/Groups/**").access(anyOf(true).hasScope("scim.read").isZoneAdmin());
                     auth.requestMatchers(HttpMethod.PATCH, "/Groups/**").access(anyOf(true).hasScope("scim.write", "groups.update").isZoneAdmin());
-                    auth.requestMatchers(HttpMethod.POST, "/Groups").access(anyOf(true).hasScope("scim.write").isZoneAdmin());
                     auth.anyRequest().denyAll();
                 })
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

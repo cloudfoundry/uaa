@@ -916,7 +916,7 @@ public class ExternalOAuthAuthenticationManager extends ExternalLoginAuthenticat
             log.debug("ExternalOAuthCodeToken contains signed_request, not exchanging code.");
             return codeToken.getSignedRequest();
         }
-        MultiValueMap<String, String> body = new LinkedMaskingMultiValueMap<>("code", "client_secret");
+        MultiValueMap<String, String> body = new LinkedMaskingMultiValueMap<>("code", "client_secret", "client_assertion");
         body.add("grant_type", GRANT_TYPE_AUTHORIZATION_CODE);
         body.add("response_type", getResponseType(config)); // not required by the Oauth 2.0 standard in this 'Access Token Request'
         body.add("code", codeToken.getCode());

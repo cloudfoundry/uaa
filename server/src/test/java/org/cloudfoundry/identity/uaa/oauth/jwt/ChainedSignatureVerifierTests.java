@@ -152,7 +152,7 @@ class ChainedSignatureVerifierTests {
     }
 
     @Test
-    void no_supported_key_types_causes_error() {
+    void unsupportedEcCurveCausesErrorEvenWithAnotherUsableKey() {
         Map<String, Object> p = new HashMap<>();
         p.put("kty", "EC");
         p.put("kid", "ecid");
@@ -164,9 +164,9 @@ class ChainedSignatureVerifierTests {
         q.put("kty", "oct");
         q.put("k", "octkeyvalue");
         JsonWebKeySet keySet = JsonUtils.convertValue(singletonMap("keys", Arrays.asList(p, q)), JsonWebKeySet.class);
-        assertThatThrownBy(() -> {
-            verifier = new ChainedSignatureVerifier(keySet);
-        }).asInstanceOf(InstanceOfAssertFactories.throwable(IllegalArgumentException.class));
+        assertThatThrownBy(() -> new ChainedSignatureVerifier(keySet))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Unsupported EC curve: test-crv");
     }
 
     @Test

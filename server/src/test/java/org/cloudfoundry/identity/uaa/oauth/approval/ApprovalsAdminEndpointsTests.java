@@ -1,7 +1,6 @@
 package org.cloudfoundry.identity.uaa.oauth.approval;
 
 import tools.jackson.core.type.TypeReference;
-import org.assertj.core.api.InstanceOfAssertFactories;
 import org.cloudfoundry.identity.uaa.annotations.WithDatabaseContext;
 import org.cloudfoundry.identity.uaa.approval.Approval;
 import org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus;
@@ -26,6 +25,8 @@ import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManagerImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -41,6 +42,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus.APPROVED;
 import static org.cloudfoundry.identity.uaa.approval.Approval.ApprovalStatus.DENIED;
 import static org.mockito.Mockito.mock;
@@ -135,6 +138,30 @@ class ApprovalsAdminEndpointsTests {
         assertThatThrownBy(() -> endpoints.updateClientApprovals("invalid_id", new Approval[0]))
                 .isInstanceOf(NoSuchClientException.class)
                 .hasMessage("No client with requested id: invalid_id");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"all, array", "client, array", "all, entry", "client, entry"})
+    void nullInputIsRejectedBeforeRevokingApprovals(String target, String nullValue) {
+        addApproval(marissa.getId(), "openid", 60_000, APPROVED);
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
+        List<Approval> before = dao.getApprovalsForUser(marissa.getId(), zoneId);
+        assertThat(before).isNotEmpty();
+        Approval[] approvals = "array".equals(nullValue) ? null : new Approval[]{null};
+
+        Throwable error = catchThrowable(() -> {
+            if ("client".equals(target)) {
+                endpoints.updateClientApprovals("c1", approvals);
+            } else {
+                endpoints.updateApprovals(approvals);
+            }
+        });
+
+        assertSoftly(softly -> {
+            softly.assertThat(error).isInstanceOf(IllegalArgumentException.class);
+            softly.assertThat(dao.getApprovalsForUser(marissa.getId(), zoneId))
+                    .usingRecursiveComparison().isEqualTo(before);
+        });
     }
 
     @Test

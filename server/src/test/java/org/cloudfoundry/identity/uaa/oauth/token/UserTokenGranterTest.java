@@ -30,6 +30,7 @@ import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -50,6 +51,7 @@ import static org.cloudfoundry.identity.uaa.oauth.token.TokenConstants.USER_TOKE
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -170,6 +172,22 @@ class UserTokenGranterTest {
         assertThat(result.getAdditionalInformation()).containsEntry(JTI, refreshToken.getValue());
         assertThat(result.getValue()).isNull();
         verify(tokenStore).delete(eq(tokenId), anyInt(), eq(IdentityZoneHolder.get().getId()));
+    }
+
+    @Test
+    void prepareForSerialization_whenAccessTokenWasRevokedConcurrently_returnsRefreshToken() {
+        DefaultOAuth2AccessToken token = new DefaultOAuth2AccessToken("access_token");
+        token.setAdditionalInformation(new HashMap<>());
+        token.setRefreshToken(new DefaultOAuth2RefreshToken("refresh_token"));
+        doThrow(new EmptyResultDataAccessException(1)).when(tokenStore)
+                .delete("access_token", 0, IdentityZoneHolder.get().getId());
+
+        DefaultOAuth2AccessToken result = granter.prepareForSerialization(token);
+
+        assertThat(result).isSameAs(token);
+        assertThat(result.getValue()).isNull();
+        assertThat(result.getAdditionalInformation()).containsEntry(JTI, "refresh_token");
+        verify(tokenStore).delete("access_token", 0, IdentityZoneHolder.get().getId());
     }
 
     @Test

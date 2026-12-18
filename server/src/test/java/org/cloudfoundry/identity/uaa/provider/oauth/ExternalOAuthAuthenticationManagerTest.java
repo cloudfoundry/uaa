@@ -1019,6 +1019,33 @@ class ExternalOAuthAuthenticationManagerTest {
         assertThat(jwtClaimsSet.getIssuer()).isEqualTo("identity");
     }
 
+    // The body of the token request for a code is logged at debug level. The client assertion is masked in that text, as
+    // the code is; the request still carries it.
+    @Test
+    void oidcAuthorizationCodeProviderJwtClientCredentialsMasksTheClientAssertionInTheLoggedBody() throws Exception {
+        // Given
+        KeyInfoService keyInfoService = mockKeyInfoService();
+        ResponseEntity responseEntity = mock(ResponseEntity.class);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.exchange(any(URI.class), eq(HttpMethod.POST), any(HttpEntity.class), any(ParameterizedTypeReference.class))).thenReturn(responseEntity);
+        when(responseEntity.getBody()).thenReturn(Map.of("id_token", "dummy"));
+        authManager = new ExternalOAuthAuthenticationManager(identityProviderProvisioning, new IdentityZoneManagerImpl(), rt, rt, tokenEndpointBuilder, keyInfoService, oidcMetadataFetcher, false);
+        oidcConfig.setTokenUrl(URI.create("http://localhost:8080/uaa/oauth/token").toURL());
+        oidcConfig.setJwtClientAuthentication(true);
+
+        // When
+        authManager.getTokenFromCode(new ExternalOAuthCodeToken("the-code", ORIGIN, "http://localhost/callback"), provider);
+
+        // Then
+        ArgumentCaptor<HttpEntity> httpEntityArgumentCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(rt).exchange(any(URI.class), eq(HttpMethod.POST), httpEntityArgumentCaptor.capture(), any(ParameterizedTypeReference.class));
+        MultiValueMap<String, String> body = (MultiValueMap<String, String>) httpEntityArgumentCaptor.getValue().getBody();
+        String clientAssertion = body.getFirst("client_assertion");
+        assertThat(JWTParser.parse(clientAssertion).getJWTClaimsSet().getSubject()).isEqualTo("uaa-relying-party");
+        assertThat(body.toString()).contains("client_assertion=[PROTECTED]", "code=[PROTECTED]")
+                .doesNotContain(clientAssertion);
+    }
+
     @Test
     void oidcJwtBearerProviderProxyThrowException() throws Exception {
         // Given

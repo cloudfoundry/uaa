@@ -52,7 +52,7 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
     private static final FieldDescriptor clientSecretField = fieldWithPath("client_secret").constrained("Required if the client allows `authorization_code` or `client_credentials` grant type").type(STRING).description("A secret string used for authenticating as this client.");
     private static final FieldDescriptor secondaryClientSecretField = fieldWithPath("secondary_client_secret").optional(null).type(STRING).description("An optional, secondary secret string used for authenticating as this client to support secret rotation.");
     private static final FieldDescriptor actionField = fieldWithPath("action").constrained("Always required.").description("Set to `secret` to change client secret, `delete` to delete the client or `add` to add the client");
-    private static final HeaderDescriptor authorizationHeader = headerWithName("Authorization").description("Bearer token containing `clients.write`, `clients.admin` or `zones.{zone.id}.admin`. Explicit bearer headers do not require a CSRF token; mutations using only an `access_token` parameter require a matching CSRF cookie and token, otherwise they return HTTP 403.");
+    private static final HeaderDescriptor authorizationHeader = headerWithName("Authorization").description("Bearer token containing the scope required by the endpoint: `clients.read` for client reads, `clients.write` for client writes, `clients.secret` for individual secret changes, or `clients.trust` for individual JWT changes. `clients.admin` or zone/UAA admin authority also grants access; batch transaction endpoints under `/oauth/clients/tx` require admin authority. A client named `tx` still uses the individual-client scopes for GET and PUT credential changes. Explicit bearer headers do not require a CSRF token; mutations using only an `access_token` parameter require a matching CSRF cookie and token, otherwise they return HTTP 403.");
     private static final HeaderDescriptor IDENTITY_ZONE_ID_HEADER = headerWithName(IdentityZoneSwitchingFilter.HEADER).optional().description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a zone_id.");
     private static final HeaderDescriptor IDENTITY_ZONE_SUBDOMAIN_HEADER = headerWithName(IdentityZoneSwitchingFilter.SUBDOMAIN_HEADER).optional().description("If using a `zones.<zoneId>.admin` scope/token, indicates what zone this request goes to by supplying a subdomain.");
 
@@ -101,17 +101,19 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
             fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_SUB_TEMPLATE).optional(null).type(STRING)
                     .description("Template for the token's `sub` claim, with `{claim}` placeholders that must name claims declared in `tls-client-auth-claim-mappings`. At least one placeholder is required; at most 256 characters."),
             fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_AUD_TEMPLATES).optional(null).type(Arrays.asList(ARRAY, STRING))
-                    .description("Templates for the token's `aud` claim, with the same placeholder rules as `tls-client-auth-sub-template`. Mutually exclusive with `tls-client-auth-allowed-resources`."),
+                    .description("Templates for the token's `aud` claim, with the same placeholder rules as `tls-client-auth-sub-template`. Mutually exclusive with `tls-client-auth-allowed-resources` and `tls-client-auth-allowed-resources-ref`."),
             fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_REQUIRED_CLAIMS).optional(null).type(Arrays.asList(OBJECT, STRING))
                     .description("Map of claim name to the exact value that claim must have, extracted from the certificate via `tls-client-auth-claim-mappings`; authentication is refused otherwise. Scopes a client to, for example, one org, space or app. A UAA extension, not a substitute for a subject parameter."),
             fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES).optional(null).type(Arrays.asList(ARRAY, STRING))
-                    .description("List of exact [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource values (absolute URIs, no fragment) this client may request with the `resource` parameter at `/oauth/mtls/token`; the requested value becomes the token's `aud`. An absent list authorizes nothing. Mutually exclusive with `tls-client-auth-aud-templates`."),
+                    .description("List of exact [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource values (absolute URIs, no fragment) this client may request with the `resource` parameter at `/oauth/mtls/token`; the requested value becomes the token's `aud`. An absent list authorizes nothing. Mutually exclusive with `tls-client-auth-allowed-resources-ref` and `tls-client-auth-aud-templates`."),
+            fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF).optional(null).type(STRING)
+                    .description("Name of an allowed-resource policy in this client's identity zone. UAA resolves the policy on every token request, so operator updates apply without rewriting the client. Unknown or blank references are rejected on create/update/bootstrap; a removed reference fails explicit resource requests closed as `invalid_target`. Mutually exclusive with `tls-client-auth-allowed-resources` and `tls-client-auth-aud-templates`."),
             fieldWithPath(TlsClientAuthConfiguration.TLS_CLIENT_CERTIFICATE_BOUND_ACCESS_TOKENS).optional(null).type(Arrays.asList(BOOLEAN, STRING))
                     .description("[RFC 8705 section 3.4](https://www.rfc-editor.org/rfc/rfc8705#section-3.4): `true` makes access tokens issued to this client at `/oauth/mtls/token` certificate-bound (`cnf.x5t#S256`) and requires a nonblank `tls-client-auth-ca` or a valid `tls-client-auth-ca-ref`, and exactly one subject binding. Registration is rejected without these prerequisites, whether or not mTLS is enabled; token issuance refuses a missing certificate confirmation. `false` or absent (the default) issues an ordinary bearer JWT after the same certificate, chain and subject validation. Must be `true` or `false`. Set at registration only; a token request cannot change it."),
             fieldWithPath("client_jwt_config").optional(null).type(STRING)
-                    .description("**Preferred (top-level).** JSON string of the client's JWT trust for `private_key_jwt` client authentication, using the `ClientJwtConfiguration` shape: optional `jwks` (JWK set), `jwks_uri` (per OpenID `jwks_uri` semantics), and/or `jwt_creds` (array of `iss`/`sub`/`aud` objects for federated RFC 7523). Stored in the `client_jwt_config` column, merged on create/update, and re-read for token validation. For new work, set trust only here, not in duplicate legacy fields."),
+                    .description("**Preferred (top-level).** JSON string of the client's JWT trust for `private_key_jwt` client authentication, using the `ClientJwtConfiguration` shape: optional `jwks` (JWK set), `jwks_uri` (per OpenID `jwks_uri` semantics), and/or `jwt_creds` (array of `iss`/`sub`/`aud` objects for federated RFC 7523). Stored in the `client_jwt_config` column, merged on create/update, and re-read for token validation. For new work, set trust only here, not in duplicate legacy fields. On create the value follows the rules of `jwks_uri` and `jwks`. On update, it is applied only for callers with an admin token, with `clients.admin`, or with `clients.trust` for their own client; for other callers the value is ignored and the stored string stays byte-for-byte unchanged, including repeated keys and unknown fields. Such updates return 200 even if the stored configuration cannot be read; the response retains the raw string and omits derived `jwks`, `jwks_uri` and `jwt_creds` fields. A supplied value that is not valid JSON is rejected with 400 for every caller. A JWK set must not repeat a `kid`: on create, and on an update that applies a changed value, such a value is rejected with 400."),
             fieldWithPath("jwt_creds").optional(null).type(ARRAY)
-                    .description("**Not preferred (legacy, backward compatibility).** A `jwt_creds` array in the same JSON object as the other top-level client fields. It is merged with `client_jwt_config` to form the effective `ClientJwtConfiguration` for the client, then normalized for responses. For new work, **prefer** placing `jwt_creds` (if required) only inside the `client_jwt_config` JSON string, with `client_jwt_config` as the only top-level field that carries JWT policy."),
+                    .description("**Not preferred (legacy, backward compatibility).** A `jwt_creds` array in the same JSON object as the other top-level client fields. It is merged with `client_jwt_config` to form the effective `ClientJwtConfiguration` for the client, then normalized for responses. For new work, **prefer** placing `jwt_creds` (if required) only inside the `client_jwt_config` JSON string, with `client_jwt_config` as the only top-level field that carries JWT policy. On update, it is applied only for callers with an admin token, with `clients.admin`, or with `clients.trust` for their own client; for other callers the value is ignored and the stored value stays."),
             fieldWithPath("jwks_uri").optional(null).type(STRING)
                     .description("**Primarily returned** on get/list/retrieve when the response is a `ClientDetailsModification` with JWT trust: the trust can be decomposed to a top-level `jwks_uri` (OIDC) for readability. It is derived from the stored `client_jwt_config`. For **new write operations**, do not rely on sending a standalone `jwks_uri`; **prefer** the full `client_jwt_config` string or the client-JWT change endpoint, so the column is the source of truth."),
             fieldWithPath("jwks").optional(null).type(OBJECT)
@@ -125,9 +127,17 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
             fieldWithPath("changeMode").optional(UPDATE).type(STRING).description("If change mode is set to `" + ADD + "`, the new `secret` will be added to the existing one and if the change mode is set to `" + DELETE + "`, the old secret will be deleted to support secret rotation. Currently only two client secrets are supported at any given time.")
     };
 
+    private static final FieldDescriptor[] clientJwtChangeResponseFields = new FieldDescriptor[]{
+            fieldWithPath("status").description("`ok` when the change was applied."),
+            fieldWithPath("message").description("A description of the applied change."),
+            fieldWithPath("kids").type(ARRAY).description("The key ids (`kid`) of the JWK set of the client after the change, as stored when the request finished. Changes of one client that arrive at the same time can replace each other; compare this list with the keys you want and send the change again if a key is missing. A `kid` confirms the key id, not the key: `ADD` keeps a key that is already stored under the same `kid`, and `UPDATE` replaces it."),
+            fieldWithPath("jwks_uri").optional().type(STRING).description("The `jwks_uri` of the client after the change, as stored when the request finished, without user information (`user:password@`). Unicode characters and existing percent escapes in the stored path and query are retained. Omitted when the client has none. `ADD` keeps a `jwks_uri` that is already stored, and `UPDATE` replaces it."),
+            fieldWithPath("jwt_creds").type(ARRAY).description("The federated credentials (`iss`, `sub` or `sub_pattern`, `aud`) of the client after the change, as stored when the request finished, including credentials that are kept as `jwt_creds` in the additional information of the client. It is the same list that a read of the client returns. A federated-credential delete removes the credential from both stores atomically, preserving other credentials and any JWK set or `jwks_uri`. Concurrent changes cause the delete to read both stores again and retry; after five failed attempts it returns HTTP `409 Conflict` with error `conflict` without applying a partial deletion. The caller can retry the request. Use the resulting list like `kids`."),
+    };
+
     private static final FieldDescriptor[] clientJwtChangeFields = new FieldDescriptor[]{
             fieldWithPath("client_id").required().description(clientIdDescription),
-            fieldWithPath("jwks").constrained("Optional only, if jwks_uri is used. Required otherwise. OIDC standard.").type(STRING).description("A valid JSON string according JSON Web Key Set standard, see [RFC 7517](https://www.rfc-editor.org/rfc/rfc7517), e.g. content of /token_keys endpoint from UAA"),
+            fieldWithPath("jwks").constrained("Optional only, if jwks_uri is used. Required otherwise. OIDC standard.").type(STRING).description("A valid JSON string according JSON Web Key Set standard, see [RFC 7517](https://www.rfc-editor.org/rfc/rfc7517), e.g. content of /token_keys endpoint from UAA. A key set must not repeat a `kid`; such a request is answered with 400."),
             fieldWithPath("jwks_uri").constrained("Optional only, if jwks is used. Required otherwise. OIDC standard.").type(STRING).description("A valid URI to token keys endpoint. Must be compliant to jwks_uri from [OpenID Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html)."),
             fieldWithPath("iss").constrained("Optional only, if OIDC standard is used. Required otherwise. OAuth2 standard.").type(STRING).description("OIDC compliant issuer URI, matching the retrieved OAuth2 compliant JWT (iss claim)."),
             fieldWithPath("sub").constrained("Optional only, if OIDC standard is used. Required otherwise. OAuth2 standard.").type(STRING).description("A subject string, matching the retrieved OAuth2 compliant JWT (sub claim)."),
@@ -301,6 +311,70 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
         );
     }
 
+    @ParameterizedTest
+    @CsvSource({"secret,clients.secret", "clientjwt,clients.trust"})
+    void updateRestrictedClient(String clientId, String deniedScope) throws Exception {
+        ClientDetailsModification caller = createBaseClient(null, SECRET, Collections.singleton("client_credentials"),
+                Arrays.asList("clients.write", "clients.secret", "clients.trust"), Collections.singletonList("openid"));
+        mockMvc.perform(post("/oauth/clients")
+                        .header("Authorization", "Bearer " + clientAdminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(writeValueAsString(caller)))
+                .andExpect(status().isCreated());
+
+        UaaClientDetails client = new UaaClientDetails(clientId, null, "openid", "client_credentials", "uaa.none");
+        client.setClientSecret(SECRET);
+        mockMvc.perform(post("/oauth/clients/restricted")
+                        .header("Authorization", "Bearer " + clientAdminToken)
+                        .contentType(APPLICATION_JSON)
+                        .content(writeValueAsString(client)))
+                .andExpect(status().isCreated());
+
+        try {
+            client.setRegisteredRedirectUri(Collections.singleton("https://updated.example.com/callback"));
+            String request = serializeExcludingProperties(client, "client_secret", "lastModified");
+            String deniedToken = testClient.getClientCredentialsOAuthAccessToken(caller.getClientId(), SECRET, deniedScope);
+            mockMvc.perform(put("/oauth/clients/restricted/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + deniedToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(request))
+                    .andExpect(status().isForbidden())
+                    .andDo(document("ClientAdminEndpointDocs/updateRestrictedClient-" + clientId + "-forbidden",
+                            preprocessRequest(prettyPrint()), preprocessResponse(prettyPrint()),
+                            requestHeaders(headerWithName("Authorization").description(
+                                    "Bearer token containing only `" + deniedScope + "`, which does not authorize restricted-client updates."))));
+
+            String clientsWriteToken = testClient.getClientCredentialsOAuthAccessToken(caller.getClientId(), SECRET, "clients.write");
+            mockMvc.perform(put("/oauth/clients/restricted/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + clientsWriteToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(request))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.client_id").value(clientId))
+                    .andDo(document("ClientAdminEndpointDocs/updateRestrictedClient-" + clientId,
+                            preprocessRequest(prettyPrint()), preprocessResponse(prettyPrint()),
+                            pathParameters(parameterWithName("client_id").required().description(
+                                    clientIdDescription + ". The identifiers `secret` and `clientjwt` also identify restricted clients here.")),
+                            requestHeaders(
+                                    headerWithName("Authorization").description(
+                                            "Bearer token containing `clients.write`, `clients.admin`, or UAA/zone-admin authority (such as `uaa.admin` or `zones.{zone.id}.admin`). This also applies when `client_id` is `secret` or `clientjwt`; `clients.secret` or `clients.trust` alone is insufficient."),
+                                    IDENTITY_ZONE_ID_HEADER,
+                                    IDENTITY_ZONE_SUBDOMAIN_HEADER),
+                            requestFields(idempotentFields),
+                            responseFields((FieldDescriptor[]) ArrayUtils.addAll(idempotentFields,
+                                    new FieldDescriptor[]{lastModifiedField}))));
+        } finally {
+            mockMvc.perform(delete("/oauth/clients/{client_id}", clientId)
+                            .header("Authorization", "Bearer " + clientAdminToken))
+                    .andExpect(status().isOk());
+            mockMvc.perform(delete("/oauth/clients/{client_id}", caller.getClientId())
+                            .header("Authorization", "Bearer " + clientAdminToken))
+                    .andExpect(status().isOk());
+        }
+    }
+
     @Test
     void changeClientSecret() throws Exception {
         ClientDetails createdClientDetails = JsonUtils.readValue(createClientHelper().andReturn().getResponse().getContentAsString(), UaaClientDetails.class);
@@ -352,7 +426,8 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
                         IDENTITY_ZONE_ID_HEADER,
                         IDENTITY_ZONE_SUBDOMAIN_HEADER
                 ),
-                requestFields(clientJwtChangeFields)
+                requestFields(clientJwtChangeFields),
+                responseFields(clientJwtChangeResponseFields)
         )
         );
     }

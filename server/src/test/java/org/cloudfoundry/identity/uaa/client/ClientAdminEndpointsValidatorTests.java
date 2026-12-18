@@ -23,6 +23,7 @@ import org.cloudfoundry.identity.uaa.util.JsonUtils;
 import org.cloudfoundry.identity.uaa.zone.ClientSecretPolicy;
 import org.cloudfoundry.identity.uaa.zone.ClientSecretValidator;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
+import org.cloudfoundry.identity.uaa.zone.MtlsResourcePolicy;
 import org.cloudfoundry.identity.uaa.zone.ZoneAwareClientSecretPolicyValidator;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManagerImpl;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
@@ -352,6 +354,50 @@ class ClientAdminEndpointsValidatorTests {
         assertThat(result.getAdditionalInformation()).doesNotContainKey("client_jwt_config");
     }
 
+    private static final String NESTED_JWK_1 = "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"u_A1S-WoVAnHlNQ_1HJmOPBVxIdy1uSNsp5JUF5N4KtOjir9EgG9HhCFRwz48ykEukrgaK4ofyy_wRXSUJKW7Q\"}";
+    private static final String NESTED_JWK_2 = NESTED_JWK_1.replace("key-1", "key-2");
+    private static final String NESTED_JWK_1_DIFFERENT_VALUE = "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"new\"}";
+
+    private void addNestedClientJwtConfig(String clientJwtConfig, boolean asMap) {
+        client.setScope(Collections.singletonList(caller.getClientId() + ".read"));
+        client.addAdditionalInformation("client_jwt_config", asMap ? JsonUtils.readValue(clientJwtConfig, Map.class) : clientJwtConfig);
+    }
+
+    // A client_jwt_config in the additional information, as a JSON string or as an object, is held to the rules of the
+    // client_jwt_config property on create: a key set that repeats a kid is rejected, for different keys and for the
+    // same key repeated.
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void validate_create_nestedClientJwtConfigThatRepeatsAKid_throws(boolean asMap, boolean differentKeys) {
+        String second = differentKeys ? NESTED_JWK_1_DIFFERENT_VALUE : NESTED_JWK_1;
+        addNestedClientJwtConfig("{\"jwks\":{\"keys\":[" + NESTED_JWK_1 + "," + second + "]}}", asMap);
+
+        assertThatThrownBy(() -> validator.validate(client, true, true))
+                .isInstanceOf(InvalidClientDetailsException.class);
+    }
+
+    // The jwks_uri rules apply to it as well: a jwks_uri with http on a host other than localhost is rejected.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void validate_create_nestedClientJwtConfigWithAnHttpJwksUri_throws(boolean asMap) {
+        addNestedClientJwtConfig("{\"jwks_uri\":\"http://any.domain.net/openid/jwks-uri\"}", asMap);
+
+        assertThatThrownBy(() -> validator.validate(client, true, true))
+                .isInstanceOf(InvalidClientDetailsException.class);
+    }
+
+    // Guard: a key set with distinct kids in that field is still stored, with both keys.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void validate_create_nestedClientJwtConfigWithDistinctKids_keepsBothKeys(boolean asMap) {
+        addNestedClientJwtConfig("{\"jwks\":{\"keys\":[" + NESTED_JWK_1 + "," + NESTED_JWK_2 + "]}}", asMap);
+
+        UaaClientDetails result = (UaaClientDetails) validator.validate(client, true, true);
+
+        assertThat(result.getClientJwtConfig()).contains("key-1", "key-2");
+        assertThat(result.getAdditionalInformation()).doesNotContainKey("client_jwt_config");
+    }
+
     @Test
     void validate_create_invalidJwtCredsList_throws() {
         client.setScope(Collections.singletonList(caller.getClientId() + ".read"));
@@ -428,6 +474,68 @@ class ClientAdminEndpointsValidatorTests {
         assertThatCode(() -> mtlsEnabledValidator().validate(client, false, false)).doesNotThrowAnyException();
     }
 
+    @Test
+    void acceptsKnownAllowedResourcesPolicyReference() {
+        MtlsResourcePolicy policy = new MtlsResourcePolicy();
+        policy.setAllowedResources(List.of("https://sts.amazonaws.com"));
+        IdentityZoneHolder.get().getConfig().getMtls()
+                .setResourcePolicies(Map.of("federation", policy));
+        client.setAuthorizedGrantTypes(Set.of("client_credentials"));
+        client.setAdditionalInformation(new java.util.HashMap<>(Map.of(
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_CA, VALID_CERT,
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_SUBJECT_DN, "CN=app",
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF, "federation")));
+
+        UaaClientDetails validated =
+                (UaaClientDetails) mtlsEnabledValidator().validate(client, false, false);
+
+        assertThat(validated.getAdditionalInformation()).containsEntry(
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF, "federation");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "missing"})
+    void rejectsBlankOrUnknownAllowedResourcesPolicyReference(String reference) {
+        client.setAuthorizedGrantTypes(Set.of("client_credentials"));
+        client.setAdditionalInformation(new java.util.HashMap<>(Map.of(
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_CA, VALID_CERT,
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_SUBJECT_DN, "CN=app",
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF, reference)));
+
+        assertThatThrownBy(() -> mtlsEnabledValidator().validate(client, false, false))
+                .isInstanceOf(InvalidClientDetailsException.class)
+                .hasMessageContaining(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF);
+    }
+
+    @Test
+    void rejectsAllowedResourcesReferenceWithInlineListOrAudienceTemplates() {
+        MtlsResourcePolicy policy = new MtlsResourcePolicy();
+        policy.setAllowedResources(List.of("https://sts.amazonaws.com"));
+        IdentityZoneHolder.get().getConfig().getMtls()
+                .setResourcePolicies(Map.of("federation", policy));
+        Map<String, Object> info = new java.util.HashMap<>(Map.of(
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_CA, VALID_CERT,
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_SUBJECT_DN, "CN=app",
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF, "federation",
+                TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES,
+                List.of("https://sts.amazonaws.com")));
+        client.setAuthorizedGrantTypes(Set.of("client_credentials"));
+        client.setAdditionalInformation(info);
+
+        assertThatThrownBy(() -> mtlsEnabledValidator().validate(client, false, false))
+                .isInstanceOf(InvalidClientDetailsException.class)
+                .hasMessageContaining("mutually exclusive");
+
+        info.remove(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES);
+        info.put(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_CLAIM_MAPPINGS,
+                List.of(Map.of("field", "subject_cn", "claim", "app_id")));
+        info.put(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_AUD_TEMPLATES, List.of("{app_id}"));
+        client.setAdditionalInformation(info);
+        assertThatThrownBy(() -> mtlsEnabledValidator().validate(client, false, false))
+                .isInstanceOf(InvalidClientDetailsException.class)
+                .hasMessageContaining("mutually exclusive");
+    }
+
     /** /oauth/mtls/token issues only client_credentials, and an mTLS client is refused on every other path. */
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"authorization_code", "password", "refresh_token"})
@@ -483,6 +591,12 @@ class ClientAdminEndpointsValidatorTests {
     @ParameterizedTest(name = "{0}")
     @MethodSource("mtlsOnlySettingsWithoutWorkloadTrust")
     void rejectsMtlsOnlySettingsWithoutWorkloadTrust(String key, Map<String, Object> settings) {
+        if (settings.containsKey(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF)) {
+            MtlsResourcePolicy policy = new MtlsResourcePolicy();
+            policy.setAllowedResources(List.of("https://sts.amazonaws.com"));
+            IdentityZoneHolder.get().getConfig().getMtls()
+                    .setResourcePolicies(Map.of("federation", policy));
+        }
         client.setAuthorizedGrantTypes(java.util.Set.of("client_credentials"));
         client.setAdditionalInformation(new java.util.HashMap<>(settings));
 
@@ -519,7 +633,10 @@ class ClientAdminEndpointsValidatorTests {
                                 TlsClientAuthConfiguration.TLS_CLIENT_AUTH_AUD_TEMPLATES, List.of("aud:{app_id}"))),
                 org.junit.jupiter.params.provider.Arguments.of("allowed_resources",
                         Map.of(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES,
-                                List.of("https://billing.example.com"))));
+                                List.of("https://billing.example.com"))),
+                org.junit.jupiter.params.provider.Arguments.of("allowed_resources_ref",
+                        Map.of(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF,
+                                "federation")));
     }
 
     private ClientAdminEndpointsValidator mtlsEnabledValidator() {

@@ -239,6 +239,17 @@ The OAuth2 spec includes a ``scope`` parameter as part of the token granting req
 
 Resource IDs have some of the character of a scope, except that the clients themselves don't need to know about them - it is information exchanged between the Authorization and Resource Servers.  The examples in this document use a ``scope`` parameter that indicates a resource server, e.g. a Cloud Controller instance. This is a suggested usage, but whether it is adopted by the real Cloud Controller is not crucial to the system.  Similarly any Resource Server that wants to can check the allowed resource IDs if there are any, but it is not mandatory to do so.
 
+A Note on the ``access_token`` Request Parameter
+------------------------------------------------
+
+The protected endpoints, for example ``/Users``, ``/Groups``, ``/oauth/clients``, ``/identity-zones`` and ``/userinfo``, take the access token from the ``Authorization: Bearer <token>`` header. If no bearer token is found in that header, they also accept the token as the ``access_token`` request parameter, from either the query string or a form-encoded body. `RFC 6750 section 2.3`_ permits and discourages the query-string form. The parameter is deprecated in UAA: send the token in the header.
+
+The UAA logs a warning for every request that uses the parameter. The warning names the method and the path, replacing control and format characters (such as ESC and form-feed), as well as Unicode line (U+2028) and paragraph (U+2029) separators, with underscores. It omits the query string and the parameter value, so that operators can find the clients that still use it without logging the token.
+
+URLs can be recorded by proxies and other systems that log requests. gorouter logs the query string of ``GET`` requests unless ``router.redact_query_parameters`` is ``hash`` or ``all``, and that setting acts on ``GET`` requests only: the query string of any other method is always logged. The access log that uaa-release configures for Tomcat records the path without the query string.
+
+.. _RFC 6750 section 2.3: https://datatracker.ietf.org/doc/html/rfc6750#section-2.3
+
 Authorization Code Grant
 ------------------------
 
@@ -1276,6 +1287,11 @@ Request             ``GET /identity-providers/{id}`` (returns a single provider)
 Header              ``X-Identity-Zone-Id`` (if using zones.<id>.admin scope against default UAA zone)
 Scopes Required     ``zones.<zone id>.admin`` or ``idps.read``
 Request Parameters  active_only (optional parameter for /identity-providers). Set to true to retrieve only active Identity Providers
+                    startIndex (optional). One-based index of the first provider. Defaults to 1 if omitted or empty when pagination is enabled.
+                    count (optional). Number of providers to return, from 1 to 500. Defaults to 100 if omitted or empty when pagination is enabled.
+
+                    Including either pagination parameter enables pagination, even when its value is empty. Omit both to return the full list.
+                    Invalid pagination values or combining pagination with a nonempty originKey return HTTP 400.
 Response body       *example* ::
 
                      HTTP/1.1 200 OK
@@ -1852,8 +1868,8 @@ Fields            *Available Fields* ::
                       givenName             String           Optional First name
                       familyName            String           Optional Last name
                     emails                  List<String>     Optional List of email addresses, currently only one is supported
-                    active                  boolean          Optional Set to true to allow this user to login
-                    verified                boolean          Optional Set to true to indicate that this user has been verified.
+                    active                  boolean          Optional Set to true to allow this user to login. If omitted, the current value is unchanged
+                    verified                boolean          Optional Set to true to indicate that this user has been verified. If omitted, the current value is unchanged
                     origin                  String           Optional Set the origin of this user. If empty default of 'uaa' will be set
                     schemas                 List<String>     Optional Singleton list of 'urn:scim:schemas:core:1.0'
                     externalId              String           Optional If this user has an external ID in another system
@@ -2020,17 +2036,22 @@ Reset Password Flow:
 1. Retrieve verification ``code`` from ``/password_resets`` endpoint.
 2. Include ``code`` and ``new_password`` in body of call to ``/password_change`` endpoint to complete the password reset.
 
+For both endpoints, including their trailing-slash forms, the ``Authorization`` bearer header is optional only when the deprecated ``access_token`` parameter is supplied. Explicit bearer headers do not require a CSRF token. Requests using only ``access_token`` must also send the ``X-Uaa-Csrf`` cookie (``__Host-X-Uaa-Csrf`` over HTTPS) and its matching value in the ``X-CSRF-TOKEN`` header or ``X-Uaa-Csrf`` parameter; missing or mismatched CSRF tokens return HTTP 403. Both endpoints also accept zone-admin authority.
+
+The bearer-header exemption relies on explicit, stateless token authentication: browsers do not automatically attach bearer tokens as they do session cookies. A login session alone does not authorize these endpoints, and an invalid bearer token does not fall back to a valid ``access_token`` parameter or session. CORS permission is separate from authentication; the default CORS policy permits cross-origin bearer requests without credentials, but a successful preflight neither authenticates a request nor exempts parameter-based requests from CSRF protection.
+
 ``POST /password_resets``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 * Request: ``POST /password_resets``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
 
 * Request Parameters::
 
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
         client_id; the id of the client requesting the password reset (optional)
         redirect_uri; the eventual URI that will be redirected after the user finishes resetting their password (optional)
                       the redirect_uri whitelist that can be set per client accepts wildcards, and matches against this redirect_uri using Ant-style path pattern matching (as per <http://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/util/AntPathMatcher.html>)
@@ -2063,7 +2084,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Content-Type: application/json' -d example@email.com
+        $ curl 'http://localhost:8080/password_resets' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d example@email.com
 
 
 ``POST /password_change``
@@ -2071,9 +2092,13 @@ Reset Password Flow:
 
 * Request: ``POST /password_change``
 
-* Authorization: Authorization header containing an `OAuth2`_ bearer token with::
+* Authorization: `OAuth2`_ bearer token, preferably in the Authorization header, with::
 
         scope = oauth.login
+
+* Request Parameters::
+
+        access_token; deprecated alternative to the Authorization bearer header (optional); requires the matching CSRF cookie and token described above
 
 * Request Body::
 
@@ -2107,7 +2132,7 @@ Reset Password Flow:
 
 * Example CURL ::
 
-        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
+        $ curl 'http://localhost:8080/password_change' -i -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' -d '{"code":"1yw7VS","new_password":"example-password"}'
 
 
 Change Email Flow:
@@ -3296,7 +3321,7 @@ Change Client JWT Configuration: ``PUT /oauth/clients/{client_id}/clientjwt``
 Request         ``PUT /oauth/clients/{client_id}/clientjwt``
 Request body    *jwt trust configuration change request*
 Reponse code    ``200 OK`` if successful
-Response body   a status message (hash)
+Response body   a status message and the jwt configuration of the client after the change (hash)
 ==============  ===============================================
 
 Example::
@@ -3305,6 +3330,23 @@ Example::
     {
       "jwks_uri": "http://localhost:8080/uaa/token_keys"
     }
+
+    200 OK
+    {
+      "status": "ok",
+      "message": "Client jwt configuration is added",
+      "kids": [],
+      "jwks_uri": "http://localhost:8080/uaa/token_keys",
+      "jwt_creds": []
+    }
+
+The response lists the key ids (``kids``), the ``jwks_uri`` and the federated credentials
+(``jwt_creds``) of the client as stored when the request finished. The ``jwks_uri`` is listed
+without user information (``user:password@``) and is omitted when the client has none. No key
+material is returned. Changes of one client that arrive at the same time can replace each
+other; compare the lists with the state you want and send the change again if needed. A
+``kid`` confirms the key id, not the key: ``ADD`` keeps a key that is already stored under the
+same ``kid``, and ``UPDATE`` replaces it.
 
 A federated credential (RFC 7523) is registered with an issuer and either a subject or a
 subject pattern. In a pattern, ``*`` matches one component and crosses neither ``:`` nor
@@ -3321,6 +3363,18 @@ counts as two::
 
 Deleting compares the subject verbatim, so a pattern removes the credential registered under
 that pattern and not the subjects it matches.
+
+A federated-credential delete updates ``client_jwt_config`` and legacy ``jwt_creds`` in the
+client's additional information atomically, preserving other credentials and any JWK set or
+``jwks_uri``. If either value changes after the read, the delete reads both again and retries.
+After five failed attempts it returns the following response without applying a partial deletion;
+the caller can retry the request::
+
+    409 Conflict
+    {
+      "error": "conflict",
+      "error_description": "Client JWT configuration changed concurrently; retry the request"
+    }
 
 For rolling-upgrade compatibility, a stored pattern is returned with the same value mirrored
 into ``sub``. Register a new pattern with ``sub_pattern`` only. If both fields are submitted,
@@ -3552,6 +3606,7 @@ Request         ``POST /oauth/clients/restricted``
 Request body    ClientDetails
 Response code   ``201 CREATED`` if successful, 400 if validation of restricted scopes fails
 Response body   ClientDetails - the newly created client
+Scope Required  ``clients.write``, ``clients.admin``, or UAA/zone-admin authority
 ==============  ===========================================================================
 
 
@@ -3561,9 +3616,17 @@ Updating Restricted Client: ``PUT /oauth/clients/restricted/{client_id}``
 ==============  ===========================================================================
 Request         ``PUT /oauth/clients/restricted/{client_id}``
 Request body    ClientDetails
-Response code   ``200 OK`` if successful, 400 if validation of restricted scopes fails
-Response body   ClientDetails - the newly created client
+Response code   ``200 OK`` if successful, 403 if required scope is missing,
+                400 if validation of restricted scopes fails
+Response body   ClientDetails - the updated client
+Scope Required  ``clients.write``, ``clients.admin``, or UAA/zone-admin authority
 ==============  ===========================================================================
+
+The update scope requirement also applies when ``client_id`` is ``secret`` or ``clientjwt``.
+These paths update restricted client details; they are not the secret-change or JWT-trust
+endpoints. A token containing only ``clients.secret`` or ``clients.trust`` is insufficient
+and receives ``403 Forbidden``. The same requirements apply to subdomain-based and
+``/z/{subdomain}`` zone-path requests.
 
 Client Metadata Administration APIs
 ===================================

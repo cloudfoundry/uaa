@@ -10,6 +10,7 @@ import org.cloudfoundry.identity.uaa.approval.JdbcApprovalStore;
 import org.cloudfoundry.identity.uaa.audit.AuditEventType;
 import org.cloudfoundry.identity.uaa.audit.event.AbstractUaaEvent;
 import org.cloudfoundry.identity.uaa.client.ClientMetadata;
+import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.client.InvalidClientDetailsException;
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.client.UaaScopes;
@@ -53,10 +54,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -85,6 +89,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.cloudfoundry.identity.uaa.mock.util.ClientDetailsHelper.arrayFromString;
@@ -106,6 +111,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // TODO: This class has a lot of helpers, why?
@@ -519,6 +525,132 @@ class ClientAdminEndpointsMockMvcZonePathTests {
         UaaClientDetails c = new UaaClientDetails("zone-admin", "", "clients.read,openid", "client_credentials", "clients.read,clients.write,openid", "http://redirect.url");
         c.setClientSecret("zone-admin-secret");
         return c;
+    }
+
+    private static UaaClientDetails zoneClientWithClientAdminScopes() {
+        UaaClientDetails c = new UaaClientDetails("zone-clients-caller", "", "openid", "client_credentials", "clients.read,clients.write,clients.secret,clients.trust", "http://redirect.url");
+        c.setClientSecret("zone-clients-caller-secret");
+        return c;
+    }
+
+    private String createZoneWithClientAdminScopes() throws Exception {
+        String subdomain = generator.generate().toLowerCase();
+        MockMvcUtils.createOtherIdentityZoneAndReturnResult(subdomain, mockMvc, webApplicationContext, zoneClientWithClientAdminScopes(), IdentityZoneHolder.getCurrentZoneId());
+        return subdomain;
+    }
+
+    private String zoneCallerToken(ZoneResolutionMode mode, String subdomain, String scope) throws Exception {
+        return MockMvcUtilsZonePath.getClientCredentialsOAuthAccessToken(mode, mockMvc, "zone-clients-caller", "zone-clients-caller-secret", scope, subdomain, false);
+    }
+
+    private void createZoneClient(ZoneResolutionMode mode, String subdomain, String path, String clientId) throws Exception {
+        UaaClientDetails client = new UaaClientDetails(clientId, "", "openid", "client_credentials", "uaa.none");
+        client.setClientSecret(SECRET);
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.write"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isCreated());
+    }
+
+    private static Stream<Arguments> changeSecretTxCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of("/oauth/clients/tx/secret", "/oauth/clients/tx/secret/")
+                        .map(path -> Arguments.of(mode, path)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("changeSecretTxCases")
+    void in_zone_change_secret_tx_requires_admin(ZoneResolutionMode mode, String path) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "target");
+        String clientsSecretToken = zoneCallerToken(mode, subdomain, "clients.secret");
+        SecretChangeRequest[] request = {new SecretChangeRequest("target", null, "someothervalue")};
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.POST, path)
+                        .header("Authorization", "Bearer " + clientsSecretToken)
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(request)))
+                .andExpect(status().isForbidden());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void in_zone_tx_endpoints_require_admin_for_any_method(ZoneResolutionMode mode) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PATCH, "/oauth/clients/tx/secret")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.secret"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content("[]"))
+                .andExpect(status().isForbidden());
+    }
+
+    private static Stream<Arguments> restrictedClientUpdateCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of(
+                        Arguments.of(mode, "secret", "clients.secret"),
+                        Arguments.of(mode, "clientjwt", "clients.trust")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("restrictedClientUpdateCases")
+    void in_zone_update_restricted_client_named_secret_or_clientjwt_requires_clients_write(ZoneResolutionMode mode, String clientId, String deniedScope) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients/restricted", clientId);
+        UaaClientDetails client = new UaaClientDetails(clientId, "", "openid", "client_credentials", "uaa.none");
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/restricted/" + clientId)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, deniedScope))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/restricted/" + clientId)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.write"))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content(JsonUtils.writeValueAsString(client)))
+                .andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void in_zone_get_metadata_of_client_named_tx_requires_only_authentication(ZoneResolutionMode mode) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "tx");
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.GET, "/oauth/clients/tx")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.read"))
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk());
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.GET, "/oauth/clients/tx/meta")
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, "clients.read"))
+                        .accept(APPLICATION_JSON))
+                .andExpect(status().isOk());
+    }
+
+    private static Stream<Arguments> txClientCredentialCases() {
+        return Arrays.stream(ZoneResolutionMode.values())
+                .flatMap(mode -> Stream.of(
+                        Arguments.of(mode, "secret", "clients.secret"),
+                        Arguments.of(mode, "clientjwt", "clients.trust")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("txClientCredentialCases")
+    void in_zone_update_credentials_of_client_named_tx_uses_single_client_scopes(ZoneResolutionMode mode, String endpoint, String scope) throws Exception {
+        String subdomain = createZoneWithClientAdminScopes();
+        createZoneClient(mode, subdomain, "/oauth/clients", "tx");
+        // The token is authorized for this route, but cannot change another client's credentials.
+        mockMvc.perform(mode.createRequestBuilder(subdomain, HttpMethod.PUT, "/oauth/clients/tx/" + endpoint)
+                        .header("Authorization", "Bearer " + zoneCallerToken(mode, subdomain, scope))
+                        .accept(APPLICATION_JSON)
+                        .contentType(APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
     }
 
     @ParameterizedTest
@@ -2389,5 +2521,311 @@ class ClientAdminEndpointsMockMvcZonePathTests {
                 .content(JsonUtils.writeValueAsString(client));
         mockMvc.perform(createClientPost).andExpect(status().isCreated());
         return getClient(client.getClientId());
+    }
+
+    private static final String CLIENT_JWT_CONFIG_WITH_ONE_KEY = "{\"jwks\":{\"keys\":[{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"new-key\",\"alg\":\"RS256\",\"n\":\"u_A1S-WoVAnHlNQ_1HJmOPBVxIdy1uSNsp5JUF5N4KtOjir9EgG9HhCFRwz48ykEukrgaK4ofyy_wRXSUJKW7Q\"}]}}";
+    private static final String JWK_KEY_1 = "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"u_A1S-WoVAnHlNQ_1HJmOPBVxIdy1uSNsp5JUF5N4KtOjir9EgG9HhCFRwz48ykEukrgaK4ofyy_wRXSUJKW7Q\"}";
+    private static final String JWK_KEY_1_DIFFERENT_VALUE = "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"new\"}";
+    private static final String JWK_KEY_2 = JWK_KEY_1.replace("key-1", "key-2");
+
+    private enum JwtConfigRoute {
+        CLIENT_JWT_CONFIG_PROPERTY,
+        JWT_CREDS_ADDITIONAL_INFORMATION
+    }
+
+    // A zone with one client that has clients.admin and clients.write; "admin" tokens use both, "write only" tokens ask
+    // for the clients.write scope alone.
+    private final class JwtConfigZone {
+        final ZoneResolutionMode mode;
+        final String subdomain;
+        final String zoneId;
+
+        JwtConfigZone(ZoneResolutionMode mode) throws Exception {
+            this.mode = mode;
+            this.subdomain = generator.generate().toLowerCase();
+            UaaClientDetails zoneClient = new UaaClientDetails("zone-jwt-admin", "", "clients.read,openid", "client_credentials", "clients.admin,clients.read,clients.write,openid", "http://redirect.url");
+            zoneClient.setClientSecret("zone-admin-secret");
+            MockMvcUtils.IdentityZoneCreationResult result = MockMvcUtils.createOtherIdentityZoneAndReturnResult(subdomain, mockMvc, webApplicationContext, zoneClient, IdentityZoneHolder.getCurrentZoneId());
+            this.zoneId = result.getIdentityZone().getId();
+        }
+
+        String token(String scope) throws Exception {
+            return MockMvcUtilsZonePath.getClientCredentialsOAuthAccessToken(mode, mockMvc, "zone-jwt-admin", "zone-admin-secret", scope, subdomain, false);
+        }
+
+        ResultActions send(HttpMethod method, String path, String token, Object body) throws Exception {
+            return mockMvc.perform(mode.createRequestBuilder(subdomain, method, path)
+                    .header("Authorization", "Bearer " + token)
+                    .accept(APPLICATION_JSON)
+                    .contentType(APPLICATION_JSON)
+                    .content(JsonUtils.writeValueAsString(body)));
+        }
+
+        UaaClientDetails body(String id, JwtConfigRoute route) {
+            UaaClientDetails body = new UaaClientDetails(id, null, "openid", "client_credentials", "uaa.none");
+            if (route == JwtConfigRoute.CLIENT_JWT_CONFIG_PROPERTY) {
+                body.setClientJwtConfig(CLIENT_JWT_CONFIG_WITH_ONE_KEY);
+            } else if (route == JwtConfigRoute.JWT_CREDS_ADDITIONAL_INFORMATION) {
+                body.addAdditionalInformation(ClientJwtConfiguration.JWT_CREDS,
+                        List.of(Map.of("sub", "added-subject", "iss", "https://added-issuer.example.com")));
+            }
+            return body;
+        }
+
+        String createClient() throws Exception {
+            String id = generator.generate();
+            UaaClientDetails body = body(id, null);
+            body.setClientSecret("secret");
+            send(HttpMethod.POST, "/oauth/clients", token("clients.admin clients.write"), body).andExpect(status().isCreated());
+            return id;
+        }
+
+        String stored(String clientId) {
+            return webApplicationContext.getBean(JdbcTemplate.class).queryForObject(
+                    "select client_jwt_config from oauth_client_details where client_id=? and identity_zone_id=?", String.class, clientId, zoneId);
+        }
+
+        ResultActions addKeys(String clientId, String jwkSet) throws Exception {
+            ClientJwtChangeRequest request = new ClientJwtChangeRequest(null, null, jwkSet);
+            request.setClientId("zone-jwt-admin");
+            request.setChangeMode(ClientJwtChangeRequest.ChangeMode.ADD);
+            return send(HttpMethod.PUT, "/oauth/clients/" + clientId + "/clientjwt", token("clients.admin clients.write"), request);
+        }
+    }
+
+    // In a zone (subdomain or zone path), a caller with only clients.write must not be able to add a jwt
+    // configuration through the general update, as the client_jwt_config property or as jwt_creds. The update
+    // succeeds, and the value is ignored.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,CLIENT_JWT_CONFIG_PROPERTY", "SUBDOMAIN,JWT_CREDS_ADDITIONAL_INFORMATION", "ZONE_PATH,CLIENT_JWT_CONFIG_PROPERTY", "ZONE_PATH,JWT_CREDS_ADDITIONAL_INFORMATION"})
+    void update_by_a_caller_with_only_clients_write_does_not_add_a_client_jwt_configuration(ZoneResolutionMode mode, JwtConfigRoute route) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.write"), zone.body(id, route)).andExpect(status().isOk());
+
+        assertThat(String.valueOf(zone.stored(id))).as("stored client_jwt_config").doesNotContain("new-key", "added-subject");
+    }
+
+    // In a zone, a client_jwt_config that is not valid JSON is rejected with 400, also for a caller whose value would
+    // be ignored.
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void update_by_a_caller_with_only_clients_write_with_a_malformed_client_jwt_config_is_rejected(ZoneResolutionMode mode) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        UaaClientDetails body = zone.body(id, null);
+        body.setClientJwtConfig("not json");
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.write"), body).andExpect(status().isBadRequest());
+
+        assertThat(zone.stored(id)).isNull();
+    }
+
+    // Guard: an admin caller in a zone can still set the jwt
+    // configuration through the general update.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,CLIENT_JWT_CONFIG_PROPERTY", "SUBDOMAIN,JWT_CREDS_ADDITIONAL_INFORMATION", "ZONE_PATH,CLIENT_JWT_CONFIG_PROPERTY", "ZONE_PATH,JWT_CREDS_ADDITIONAL_INFORMATION"})
+    void update_by_an_admin_still_adds_a_client_jwt_configuration(ZoneResolutionMode mode, JwtConfigRoute route) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.admin clients.write"), zone.body(id, route)).andExpect(status().isOk());
+
+        assertThat(zone.stored(id)).as("stored client_jwt_config").containsAnyOf("new-key", "added-subject");
+    }
+
+    // Guard: an update without any jwt configuration, from a caller
+    // with only clients.write, leaves the stored configuration in place.
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void update_by_a_caller_with_only_clients_write_keeps_the_stored_client_jwt_configuration_when_none_is_sent(ZoneResolutionMode mode) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.admin clients.write"), zone.body(id, JwtConfigRoute.CLIENT_JWT_CONFIG_PROPERTY)).andExpect(status().isOk());
+        String before = zone.stored(id);
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.write"), zone.body(id, null)).andExpect(status().isOk());
+
+        assertThat(zone.stored(id)).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void update_by_a_caller_with_only_clients_write_preserves_raw_stored_jwt_configuration(ZoneResolutionMode mode, boolean sendConfiguration) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        UaaClientDetails body = zone.body(id, sendConfiguration ? JwtConfigRoute.CLIENT_JWT_CONFIG_PROPERTY : null);
+        body.setAccessTokenValiditySeconds(73);
+        String stored = "{ \"unknown\": true, \"jwks\":{\"keys\":[" + JWK_KEY_1 + "," + JWK_KEY_1_DIFFERENT_VALUE + "]}}";
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set client_jwt_config=? where client_id=? and identity_zone_id=?", stored, id, zone.zoneId);
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.write"), body)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.client_jwt_config").value(stored))
+                .andExpect(jsonPath("$.access_token_validity").value(73))
+                .andExpect(jsonPath("$.client_secret").doesNotExist());
+
+        assertThat(zone.stored(id)).isEqualTo(stored);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,CLIENT_JWT_CONFIG_PROPERTY,false", "SUBDOMAIN,CLIENT_JWT_CONFIG_PROPERTY,true",
+            "SUBDOMAIN,JWT_CREDS_ADDITIONAL_INFORMATION,false", "SUBDOMAIN,JWT_CREDS_ADDITIONAL_INFORMATION,true",
+            "ZONE_PATH,CLIENT_JWT_CONFIG_PROPERTY,false", "ZONE_PATH,CLIENT_JWT_CONFIG_PROPERTY,true",
+            "ZONE_PATH,JWT_CREDS_ADDITIONAL_INFORMATION,false", "ZONE_PATH,JWT_CREDS_ADDITIONAL_INFORMATION,true"})
+    void update_by_a_caller_with_only_clients_write_succeeds_with_unreadable_stored_jwt_configuration(ZoneResolutionMode mode, JwtConfigRoute route, boolean malformedJson) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        UaaClientDetails body = zone.body(id, route);
+        body.setAccessTokenValiditySeconds(73);
+        String stored = malformedJson ? "not json" : "{\"jwks\":{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"unreadable\"}]}}";
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set client_jwt_config=? where client_id=? and identity_zone_id=?", stored, id, zone.zoneId);
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.write"), body)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.client_jwt_config").value(stored))
+                .andExpect(jsonPath("$.access_token_validity").value(73))
+                .andExpect(jsonPath("$.client_secret").doesNotExist())
+                .andExpect(jsonPath("$.jwks").doesNotExist())
+                .andExpect(jsonPath("$.jwks_uri").doesNotExist())
+                .andExpect(jsonPath("$.jwt_creds").doesNotExist());
+
+        assertThat(zone.stored(id)).isEqualTo(stored);
+    }
+
+    // On create in a zone, the raw client_jwt_config property is validated like the jwks_uri field (a
+    // jwks_uri with http on a host other than localhost is rejected).
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void create_with_a_raw_client_jwt_config_is_validated_like_the_jwks_uri_field(ZoneResolutionMode mode) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        UaaClientDetails body = zone.body(generator.generate(), null);
+        body.setClientSecret("secret");
+        body.setClientJwtConfig("{\"jwks_uri\":\"http://any.domain.net/openid/jwks-uri\"}");
+
+        zone.send(HttpMethod.POST, "/oauth/clients", zone.token("clients.admin clients.write"), body).andExpect(status().isBadRequest());
+    }
+
+    private static String rawConfigWithRepeatedKid(boolean differentKeys) {
+        return "{\"jwks\":{\"keys\":[" + JWK_KEY_1 + "," + (differentKeys ? JWK_KEY_1_DIFFERENT_VALUE : JWK_KEY_1) + "]}}";
+    }
+
+    // In a zone, the raw client_jwt_config property is held to the duplicate kid rule of the jwks field: a key set that
+    // repeats a kid is rejected on create, for different keys and for the same key repeated.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void create_with_a_raw_client_jwt_config_that_repeats_a_kid_is_rejected(ZoneResolutionMode mode, boolean differentKeys) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        UaaClientDetails body = zone.body(generator.generate(), null);
+        body.setClientSecret("secret");
+        body.setClientJwtConfig(rawConfigWithRepeatedKid(differentKeys));
+
+        zone.send(HttpMethod.POST, "/oauth/clients", zone.token("clients.admin clients.write"), body).andExpect(status().isBadRequest());
+    }
+
+    // The client_jwt_config can also be sent in the additionalInformation of the request, as a JSON string or as an
+    // object. The request body has to carry it under additionalInformation: a top-level client_jwt_config is the
+    // property above.
+    private Map<String, Object> bodyWithNestedClientJwtConfig(JwtConfigZone zone, String id, String clientJwtConfig, boolean asMap) {
+        UaaClientDetails client = zone.body(id, null);
+        client.setClientSecret("secret");
+        Map<String, Object> body = JsonUtils.readValue(JsonUtils.writeValueAsString(client), Map.class);
+        body.put("additionalInformation", Map.of("client_jwt_config", asMap ? JsonUtils.readValue(clientJwtConfig, Map.class) : clientJwtConfig));
+        return body;
+    }
+
+    // In a zone, that nested client_jwt_config is held to the same duplicate kid rule on create.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true,true", "SUBDOMAIN,true,false", "SUBDOMAIN,false,true", "SUBDOMAIN,false,false",
+            "ZONE_PATH,true,true", "ZONE_PATH,true,false", "ZONE_PATH,false,true", "ZONE_PATH,false,false"})
+    void create_with_a_nested_client_jwt_config_that_repeats_a_kid_is_rejected(ZoneResolutionMode mode, boolean asMap, boolean differentKeys) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+
+        zone.send(HttpMethod.POST, "/oauth/clients", zone.token("clients.admin clients.write"),
+                bodyWithNestedClientJwtConfig(zone, generator.generate(), rawConfigWithRepeatedKid(differentKeys), asMap))
+                .andExpect(status().isBadRequest());
+    }
+
+    // ... and validated like the jwks_uri field.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void create_with_a_nested_client_jwt_config_is_validated_like_the_jwks_uri_field(ZoneResolutionMode mode, boolean asMap) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+
+        zone.send(HttpMethod.POST, "/oauth/clients", zone.token("clients.admin clients.write"),
+                bodyWithNestedClientJwtConfig(zone, generator.generate(), "{\"jwks_uri\":\"http://any.domain.net/openid/jwks-uri\"}", asMap))
+                .andExpect(status().isBadRequest());
+    }
+
+    // Guard: a nested key set with distinct kids is still stored, with both keys.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void create_with_a_nested_client_jwt_config_with_distinct_kids_stores_both_keys(ZoneResolutionMode mode, boolean asMap) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = generator.generate();
+
+        zone.send(HttpMethod.POST, "/oauth/clients", zone.token("clients.admin clients.write"),
+                bodyWithNestedClientJwtConfig(zone, id, "{\"jwks\":{\"keys\":[" + JWK_KEY_1 + "," + JWK_KEY_2 + "]}}", asMap))
+                .andExpect(status().isCreated());
+
+        assertThat(zone.stored(id)).contains("key-1", "key-2");
+    }
+
+    // The same on an update by a caller who may change the jwt configuration: rejected, and the stored configuration
+    // stays as it was.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void update_by_an_admin_with_a_raw_client_jwt_config_that_repeats_a_kid_is_rejected(ZoneResolutionMode mode, boolean differentKeys) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        UaaClientDetails body = zone.body(id, null);
+        body.setClientJwtConfig(rawConfigWithRepeatedKid(differentKeys));
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.admin clients.write"), body).andExpect(status().isBadRequest());
+
+        assertThat(zone.stored(id)).isNull();
+    }
+
+    // Guard: a stored client_jwt_config that repeats a kid (from before the rule) sent back unchanged keeps working.
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void update_with_the_stored_client_jwt_config_sent_back_unchanged_works_when_it_repeats_a_kid(ZoneResolutionMode mode) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        String stored = rawConfigWithRepeatedKid(true);
+        webApplicationContext.getBean(JdbcTemplate.class).update(
+                "update oauth_client_details set client_jwt_config=? where client_id=? and identity_zone_id=?", stored, id, zone.zoneId);
+        UaaClientDetails body = zone.body(id, null);
+        body.setClientJwtConfig(stored);
+
+        zone.send(HttpMethod.PUT, "/oauth/clients/" + id, zone.token("clients.admin clients.write"), body).andExpect(status().isOk());
+    }
+
+    // In a zone, a JWK set with two keys that have the same kid is rejected with a 400, for different keys
+    // and for the same key repeated.
+    @ParameterizedTest
+    @CsvSource({"SUBDOMAIN,true", "SUBDOMAIN,false", "ZONE_PATH,true", "ZONE_PATH,false"})
+    void add_client_jwt_keys_with_a_duplicate_kid_is_rejected(ZoneResolutionMode mode, boolean differentKeys) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+        String second = differentKeys ? JWK_KEY_1_DIFFERENT_VALUE : JWK_KEY_1;
+
+        zone.addKeys(id, "{\"keys\":[" + JWK_KEY_1 + "," + second + "]}").andExpect(status().isBadRequest());
+    }
+
+    // Guard: in a zone, a key set with distinct kids is accepted and
+    // both keys are stored.
+    @ParameterizedTest
+    @EnumSource(ZoneResolutionMode.class)
+    void add_client_jwt_keys_with_distinct_kids_keeps_both_keys(ZoneResolutionMode mode) throws Exception {
+        JwtConfigZone zone = new JwtConfigZone(mode);
+        String id = zone.createClient();
+
+        zone.addKeys(id, "{\"keys\":[" + JWK_KEY_1 + "," + JWK_KEY_2 + "]}").andExpect(status().isOk());
+
+        assertThat(zone.stored(id)).contains("key-1", "key-2");
     }
 }

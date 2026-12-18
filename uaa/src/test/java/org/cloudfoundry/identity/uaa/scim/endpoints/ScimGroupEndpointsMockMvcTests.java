@@ -518,6 +518,150 @@ class ScimGroupEndpointsMockMvcTests {
         }
     }
 
+    @Nested
+    class CreateAndUpdateScopes {
+
+        private String groupsUpdateToken;
+
+        @BeforeEach
+        void setUpGroupsUpdateClient() throws Exception {
+            String adminToken = testClient.getClientCredentialsOAuthAccessToken("admin", "adminsecret",
+                    "clients.read clients.write clients.secret clients.admin");
+            String groupsUpdateClientId = generator.generate().toLowerCase();
+            String groupsUpdateClientSecret = generator.generate().toLowerCase();
+            UaaClientDetails groupsUpdateClient = new UaaClientDetails(groupsUpdateClientId, null, null, "client_credentials", "groups.update");
+            groupsUpdateClient.setClientSecret(groupsUpdateClientSecret);
+            MockMvcUtils.createClient(mockMvc, adminToken, groupsUpdateClient);
+            groupsUpdateToken = testClient.getClientCredentialsOAuthAccessToken(groupsUpdateClientId, groupsUpdateClientSecret, "groups.update");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/Groups", "/Groups/"})
+        void createGroup_withGroupsUpdateScope_isForbidden(String url) throws Exception {
+            String displayName = generator.generate();
+
+            mockMvc.perform(post(url)
+                            .header("Authorization", "Bearer " + groupsUpdateToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(new ScimGroup(null, displayName, null))))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.error").value("insufficient_scope"));
+
+            assertThat(queryGroupsByDisplayName(displayName)).isEmpty();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/Groups", "/Groups/"})
+        void createGroup_withScimWriteScope_isCreated(String url) throws Exception {
+            String displayName = generator.generate();
+
+            mockMvc.perform(post(url)
+                            .header("Authorization", "Bearer " + scimWriteToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(new ScimGroup(null, displayName, null))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.displayName").value(displayName));
+
+            assertThat(queryGroupsByDisplayName(displayName)).hasSize(1);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/Groups/External", "/Groups/External/"})
+        void createExternalGroupMapping_withGroupsUpdateScope_isForbidden(String url) throws Exception {
+            String externalGroup = "cn=" + generator.generate().toLowerCase() + ",ou=scopes,dc=test,dc=com";
+
+            mockMvc.perform(post(url)
+                            .header("Authorization", "Bearer " + groupsUpdateToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(externalGroupMapping(externalGroup))))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.error").value("insufficient_scope"));
+
+            assertThat(externalGroupMappings()).doesNotContain(externalGroup);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/Groups/External", "/Groups/External/"})
+        void createExternalGroupMapping_withScimWriteScope_isCreated(String url) throws Exception {
+            String externalGroup = "cn=" + generator.generate().toLowerCase() + ",ou=scopes,dc=test,dc=com";
+
+            mockMvc.perform(post(url)
+                            .header("Authorization", "Bearer " + scimWriteToken)
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(externalGroupMapping(externalGroup))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.externalGroup").value(externalGroup));
+
+            assertThat(externalGroupMappings()).contains(externalGroup);
+        }
+
+        @Test
+        void updateGroup_withGroupsUpdateScope_isOk() throws Exception {
+            ScimGroup group = MockMvcUtils.createGroup(mockMvc, scimWriteToken, new ScimGroup(null, generator.generate(), null));
+            group.setDescription("updated description");
+
+            mockMvc.perform(put("/Groups/" + group.getId())
+                            .header("Authorization", "Bearer " + groupsUpdateToken)
+                            .header("If-Match", group.getVersion())
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(group)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.description").value("updated description"));
+        }
+
+        @Test
+        void patchGroup_withGroupsUpdateScope_isOk() throws Exception {
+            ScimGroup group = MockMvcUtils.createGroup(mockMvc, scimWriteToken, new ScimGroup(null, generator.generate(), null));
+            ScimGroup groupPatch = new ScimGroup();
+            groupPatch.setDescription("patched description");
+
+            mockMvc.perform(patch("/Groups/" + group.getId())
+                            .header("Authorization", "Bearer " + groupsUpdateToken)
+                            .header("If-Match", group.getVersion())
+                            .contentType(APPLICATION_JSON)
+                            .accept(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(groupPatch)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.description").value("patched description"));
+        }
+
+        @Test
+        void addMember_withGroupsUpdateScope_isCreated() throws Exception {
+            ScimGroup group = MockMvcUtils.createGroup(mockMvc, scimWriteToken, new ScimGroup(null, generator.generate(), null));
+            ScimUser user = createUserAndAddToGroups(IdentityZone.getUaa(), Collections.emptySet());
+            ScimGroupMember member = new ScimGroupMember(user.getId(), ScimGroupMember.Type.USER);
+
+            mockMvc.perform(post("/Groups/" + group.getId() + "/members")
+                            .header("Authorization", "Bearer " + groupsUpdateToken)
+                            .contentType(APPLICATION_JSON)
+                            .content(JsonUtils.writeValueAsString(member)))
+                    .andExpect(status().isCreated());
+        }
+
+        private ScimGroupExternalMember externalGroupMapping(String externalGroup) {
+            ScimGroupExternalMember mapping = new ScimGroupExternalMember(getGroupId("internal.read"), externalGroup);
+            mapping.setOrigin(LDAP);
+            return mapping;
+        }
+
+        private List<String> externalGroupMappings() {
+            return webApplicationContext.getBean(JdbcScimGroupExternalMembershipManager.class)
+                    .getExternalGroupMappings(IdentityZoneHolder.get().getId()).stream()
+                    .map(ScimGroupExternalMember::getExternalGroup)
+                    .toList();
+        }
+
+        private List<ScimGroup> queryGroupsByDisplayName(String displayName) {
+            JdbcScimGroupProvisioning groupProvisioning = (JdbcScimGroupProvisioning) webApplicationContext.getBean("scimGroupProvisioning");
+            return groupProvisioning.query("displayName eq \"" + displayName + "\"", IdentityZoneHolder.get().getId());
+        }
+    }
+
     List<String> getSystemScopes(String containing) {
         List<String> systemScopes = ZoneManagementScopes.getSystemScopes();
         if (hasText(containing)) {

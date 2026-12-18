@@ -4,13 +4,20 @@ import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.util.Base64URL;
 import com.nimbusds.jose.util.X509CertUtils;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.JWTParser;
+import com.nimbusds.jwt.SignedJWT;
 import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfo;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoBuilder;
@@ -31,7 +38,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.IncorrectResultSizeDataAccessException;
@@ -45,17 +55,21 @@ import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 class JwtClientAuthenticationTest {
@@ -131,6 +145,20 @@ class JwtClientAuthenticationTest {
         String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
         // Then
         validateClientAssertionOidcCompliant(clientAssertion);
+    }
+
+    @Test
+    void getClientAssertionAfterJanuary2038() throws Exception {
+        Instant afterJanuary2038 = Instant.parse("2038-02-01T00:00:00Z");
+        try (MockedStatic<Instant> clock = mockStatic(Instant.class, CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(afterJanuary2038);
+
+            String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+            JWTClaimsSet jwtClaimsSet = JWTParser.parse(clientAssertion).getJWTClaimsSet();
+            assertThat(jwtClaimsSet.getIssueTime().toInstant()).isEqualTo(afterJanuary2038.minusSeconds(60));
+            assertThat(jwtClaimsSet.getExpirationTime().toInstant()).isEqualTo(afterJanuary2038.plusSeconds(240));
+        }
     }
 
     @Test
@@ -376,6 +404,183 @@ class JwtClientAuthenticationTest {
         assertThat(header.getJWKURL()).isNull();
     }
 
+    // A ${name} value in jwtClientAuthentication is read from the Spring environment. Only kid, key, cert and alg can
+    // reference a property, and only one whose name starts with jwt.client. or global.jwk. and whose last name segment is
+    // the option itself. For these options, any other reference makes the client assertion fail, as a missing property
+    // does. The cases cover both rules: a name with another prefix, and a name with another last segment.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "kid|${some.other.kid}", "kid|${jwt.client.key}",
+            "key|${some.other.key}", "key|${jwt.client.cert}",
+            "cert|${some.other.cert}", "cert|${jwt.client.key}",
+            "alg|${some.other.alg}", "alg|${jwt.client.algorithm}"})
+    void getClientAssertionFailsForAReferenceThatIsNotAllowed(String option, String reference) {
+        Map<Object, Object> customClaims = new HashMap<>();
+        // cert and alg are only read together with a key
+        customClaims.put("key", "${jwt.client.key}");
+        customClaims.put(option, reference);
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of(
+                "jwt.client.key", JwtHelperX5tTest.SIGNING_KEY_1,
+                "jwt.client.cert", JwtHelperX5tTest.CERTIFICATE_1,
+                "jwt.client.algorithm", "RS384",
+                "some.other." + option, "value-from-the-environment"));
+
+        assertThatThrownBy(() -> jwtClientAuthentication.getClientAssertion(config))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("jwtClientAuthentication option [" + option + "] has a reference that is not allowed");
+    }
+
+    // cert and alg are only used together with a key. A reference that is not allowed fails there as well, also when no
+    // key is set, as it does when the provider is saved.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"cert|${some.other.cert}", "alg|${some.other.alg}"})
+    void getClientAssertionFailsForAReferenceThatIsNotAllowedAlsoWithoutKey(String option, String reference) {
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put(option, reference);
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of("some.other." + option, "value-from-the-environment"));
+
+        assertThatThrownBy(() -> jwtClientAuthentication.getClientAssertion(config))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("jwtClientAuthentication option [" + option + "] has a reference that is not allowed");
+    }
+
+    // cert and alg are only used together with a key: without a key, a value that is not a string is not read, and the
+    // client assertion is signed with the key of the zone.
+    @ParameterizedTest
+    @MethodSource("certOrAlgThatIsNotAString")
+    void getClientAssertionStillIgnoresACertOrAlgThatIsNotAStringWithoutKey(Map<String, Object> certOrAlg) throws Exception {
+        config.setJwtClientAuthentication(new HashMap<>(certOrAlg));
+
+        String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+        validateClientAssertionOidcCompliant(clientAssertion);
+        assertThat(getJwtHeader(clientAssertion).getKeyID()).isEqualTo(KEY_ID);
+    }
+
+    private static Stream<Map<String, Object>> certOrAlgThatIsNotAString() {
+        return Stream.of(Map.of("cert", 256), Map.of("cert", List.of("value")), Map.of("alg", true),
+                Map.of("alg", Map.of("name", "RS256")));
+    }
+
+    // sub, iss and aud are used as given or from their defaults. A reference is not read for them, also not one with an
+    // allowed prefix: the claims keep their defaults (the relying party id, and the token url for aud).
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "sub|${jwt.client.sub}", "iss|${jwt.client.iss}", "aud|${jwt.client.aud}",
+            "sub|${some.other.property}", "iss|${some.other.property}", "aud|${some.other.property}"})
+    void getClientAssertionUsesTheDefaultForAReferenceInSubIssOrAud(String claim, String reference) throws Exception {
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put(claim, reference);
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of(
+                "jwt.client." + claim, "value-from-the-environment",
+                "some.other.property", "value-from-the-environment"));
+
+        JWTClaimsSet claims = JWTParser.parse(jwtClientAuthentication.getClientAssertion(config)).getJWTClaimsSet();
+
+        assertThat(claims.getSubject()).isEqualTo("identity");
+        assertThat(claims.getIssuer()).isEqualTo("identity");
+        assertThat(claims.getAudience()).containsExactly("http://localhost:8080/uaa/oauth/token");
+    }
+
+    // Key and cert are read from a property that ends with the option name, as documented for uaa.yml. The client
+    // assertion is signed with the referenced key: its signature verifies with the public key of that key.
+    @Test
+    void getClientAssertionStillResolvesKeyAndCertFromAPropertyWithTheOptionName() throws Exception {
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put("kid", "key-id-321");
+        customClaims.put("key", "${global.jwk.oidc-trust.key}");
+        customClaims.put("cert", "${global.jwk.oidc-trust.cert}");
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of(
+                "global.jwk.oidc-trust.key", JwtHelperX5tTest.SIGNING_KEY_1,
+                "global.jwk.oidc-trust.cert", JwtHelperX5tTest.CERTIFICATE_1));
+
+        String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+        JWSHeader header = getJwtHeader(clientAssertion);
+        assertThat(header.getKeyID()).isEqualTo("key-id-321");
+        assertThat(header.getAlgorithm().getName()).isEqualTo("RS256");
+        RSAKey referencedKey = JWK.parseFromPEMEncodedObjects(JwtHelperX5tTest.SIGNING_KEY_1).toRSAKey();
+        assertThat(SignedJWT.parse(clientAssertion).verify(new RSASSAVerifier(referencedKey.toPublicJWK()))).isTrue();
+    }
+
+    // Guard: an alg reference with an allowed prefix is still read.
+    @Test
+    void getClientAssertionStillReadsAnAlgWithAnAllowedPrefix() throws Exception {
+        mockKeyInfoService("key-id-321", JwtHelperX5tTest.CERTIFICATE_1);
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put("kid", "key-id-321");
+        customClaims.put("key", "${jwt.client.key}");
+        customClaims.put("cert", "${jwt.client.cert}");
+        customClaims.put("alg", "${jwt.client.alg}");
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of(
+                "jwt.client.key", JwtHelperX5tTest.SIGNING_KEY_1,
+                "jwt.client.cert", JwtHelperX5tTest.CERTIFICATE_1,
+                "jwt.client.alg", "RS384"));
+
+        String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+        assertThat(getJwtHeader(clientAssertion).getAlgorithm().getName()).isEqualTo("RS384");
+    }
+
+    // A value that is read through a reference for key must be a PEM private key, so it makes the client assertion fail
+    // otherwise: a value without a PEM header would be used as an HMAC secret, and a certificate holds no private key.
+    @ParameterizedTest
+    @MethodSource("valuesThatAreNotAPemPrivateKey")
+    void getClientAssertionFailsForAReferencedKeyThatIsNotAPemPrivateKey(String referencedValue) {
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put("key", "${jwt.client.key}");
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of("jwt.client.key", referencedValue));
+
+        assertThatThrownBy(() -> jwtClientAuthentication.getClientAssertion(config))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("jwtClientAuthentication option [key] does not reference a PEM private key");
+    }
+
+    private static Stream<String> valuesThatAreNotAPemPrivateKey() {
+        return Stream.of("value-from-the-environment", JwtHelperX5tTest.CERTIFICATE_1);
+    }
+
+    // Guard: a key that is given inline, not through a reference, can still be an HMAC secret (with an HMAC alg).
+    @Test
+    void getClientAssertionStillSignsWithAnInlineHmacSecret() throws Exception {
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put("key", "an-inline-secret-of-at-least-32-bytes-0123456789");
+        customClaims.put("alg", "HS256");
+        config.setJwtClientAuthentication(customClaims);
+
+        String clientAssertion = jwtClientAuthentication.getClientAssertion(config);
+
+        assertThat(getJwtHeader(clientAssertion).getAlgorithm().getName()).isEqualTo("HS256");
+    }
+
+    // The same rules apply in a custom zone where the lookup is allowed (an identity provider with an alias): a claim
+    // keeps its default, and a key option with a reference that is not allowed makes the client assertion fail.
+    @Test
+    void getClientAuthenticationParametersInACustomZoneWithLookupAppliesTheSameRules() throws Exception {
+        arrangeCustomIdz();
+        Map<Object, Object> customClaims = new HashMap<>();
+        customClaims.put("sub", "${jwt.client.sub}");
+        config.setJwtClientAuthentication(customClaims);
+        mockApplicationContext(Map.of(
+                "jwt.client.sub", "value-from-the-environment",
+                "some.other.key", JwtHelperX5tTest.SIGNING_KEY_1));
+
+        MultiValueMap<String, String> params = jwtClientAuthentication.getClientAuthenticationParameters(new LinkedMultiValueMap<>(), config, true);
+
+        assertThat(JWTParser.parse(params.getFirst("client_assertion")).getJWTClaimsSet().getSubject()).isEqualTo("identity");
+
+        customClaims.put("key", "${some.other.key}");
+        assertThatThrownBy(() -> jwtClientAuthentication.getClientAuthenticationParameters(new LinkedMultiValueMap<>(), config, true))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("jwtClientAuthentication option [key] has a reference that is not allowed");
+    }
+
     private static void arrangeCustomIdz() {
         final IdentityZone customZone = new IdentityZone();
         customZone.setId(new AlphanumericRandomValueStringGenerator(8).generate().toLowerCase());
@@ -474,6 +679,31 @@ class JwtClientAuthenticationTest {
                 // Then, expect signature failed because mockKeyInfoService creates a corrupted signature
                 .isInstanceOf(BadCredentialsException.class)
                 .hasMessage("Unauthorized client_assertion");
+    }
+
+    @Test
+    void rejectsClientAssertionWhenVerificationKeyHasUnknownEcCurve() throws Exception {
+        jwtClientAuthentication = new JwtClientAuthentication(keyInfoService, oidcMetadataFetcher, externalOAuthAuthenticationManager);
+        ECKey key = new ECKeyGenerator(Curve.P_256).keyID(KEY_ID).generate();
+        ClientJwtConfiguration clientJwtConfiguration = ClientJwtConfiguration.parse(key.toPublicJWK().toJSONString());
+        when(keyInfoService.getTokenEndpointUrl()).thenReturn(issuer);
+        when(oidcMetadataFetcher.fetchJwkSet(clientJwtConfiguration)).thenReturn(new JWKSet(key.toPublicJWK()));
+        SignedJWT token = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES256).keyID(KEY_ID).build(),
+                new JWTClaimsSet.Builder().issuer("identity").subject("identity").audience(issuer)
+                        .jwtID("ec-assertion").expirationTime(Date.from(Instant.now().plusSeconds(120))).build());
+        token.sign(new ECDSASigner(key));
+        Map<String, String[]> parameters = getMockedRequestParameter(null, token.serialize());
+
+        assertThat(jwtClientAuthentication.validateClientJwt(parameters, clientJwtConfiguration, "identity")).isTrue();
+
+        // Keep the matching kid and coordinates: changing only crv must make this key unusable.
+        Map<String, Object> unsupportedKey = key.toPublicJWK().toJSONObject();
+        unsupportedKey.put("crv", "test-crv");
+        when(oidcMetadataFetcher.fetchJwkSet(clientJwtConfiguration)).thenReturn(new JWKSet(JWK.parse(unsupportedKey)));
+
+        assertThatThrownBy(() -> jwtClientAuthentication.validateClientJwt(parameters, clientJwtConfiguration, "identity"))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("Untrusted client_assertion");
     }
 
     @Test

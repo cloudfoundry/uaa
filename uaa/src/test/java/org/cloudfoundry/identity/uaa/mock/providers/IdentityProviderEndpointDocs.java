@@ -56,6 +56,7 @@ import static org.springframework.restdocs.request.RequestDocumentation.pathPara
 import static org.springframework.restdocs.request.RequestDocumentation.queryParameters;
 import static org.springframework.restdocs.snippet.Attributes.key;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -160,6 +161,14 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
     private static final SnippetUtils.ConstrainableField VERSION = (SnippetUtils.ConstrainableField) fieldWithPath("version").type(NUMBER).description(VERSION_DESC);
     private static final Snippet commonRequestParams = queryParameters(parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("<small><mark>UAA 3.4.0</mark></small> Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."));
 
+    private static final Snippet listRequestParams = queryParameters(
+                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string.").optional(),
+                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all.").optional(),
+                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin. Combining this with either pagination parameter returns HTTP 400.").optional(),
+                parameterWithName("startIndex").optional("1").type(NUMBER).description("One-based index of the first provider. Either pagination parameter enables paging in origin-key and ID order, even when its value is empty. An omitted or empty startIndex defaults to 1. Omit both pagination parameters to retrieve the full list. Values below 1 or non-integers return HTTP 400.").optional(),
+                parameterWithName("count").optional("100").type(NUMBER).description("An omitted or empty count defaults to 100 once paging is enabled. Maximum providers per page when pagination is enabled. Values outside 1 through 500 and non-integers return HTTP 400.").optional()
+        );
+
     private String adminToken;
     private IdentityProviderProvisioning identityProviderProvisioning;
 
@@ -228,7 +237,7 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
             ATTRIBUTE_MAPPING_CUSTOM_ATTRIBUTES_DEPARTMENT
     };
 
-    private final FieldDescriptor relyingPartySecret = fieldWithPath("config.relyingPartySecret").constrained("Required if `config.authMethod` is set to `client_secret_basic`.").type(STRING).description("The client secret of the relying party at the external OAuth provider. If not set and `jwtClientAuthentication` is not set, then the external OAuth client is treated as public client and the flow is protected with [PKCE](https://tools.ietf.org/html/rfc7636) using code challenge method `S256`. It is recommended to set `jwtClientAuthentication:true` instead.");
+    private final FieldDescriptor relyingPartySecret = fieldWithPath("config.relyingPartySecret").constrained("Required if `config.authMethod` is set to `client_secret_basic`.").type(STRING).description("The client secret of the relying party at the external OAuth provider. If not set and `jwtClientAuthentication` is not set, then the external OAuth client is treated as public client and the flow is protected with [PKCE](https://tools.ietf.org/html/rfc7636) using code challenge method `S256`. It is recommended to set `jwtClientAuthentication:true` instead. It is never returned in a response, including the error response of a failed create or update. An update that leaves it out keeps the stored value.");
 
     private static InMemoryLdapServer ldapContainer;
 
@@ -249,7 +258,7 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
     private final FieldDescriptor ldapGroupFile = fieldWithPath("config.ldapGroupFile").required().type(STRING).description("The file to be used for group integration. Options are: `ldap/ldap-groups-null.xml`, `ldap/ldap-groups-as-scopes.xml`, `ldap/ldap-groups-map-to-scopes.xml`");
     private final FieldDescriptor ldapUrl = fieldWithPath("config.baseUrl").required().type(STRING).description("The URL to the ldap server, must start with `ldap://` or `ldaps://`");
     private final FieldDescriptor ldapBindUserDn = fieldWithPath("config.bindUserDn").required().type(STRING).description("Used with `search-and-bind` and `search-and-compare`. A valid LDAP ID that has read permissions to perform a search of the LDAP tree for user information.");
-    private final FieldDescriptor ldapBindPassword = fieldWithPath("config.bindPassword").required().type(STRING).description("Used with `search-and-bind` and `search-and-compare`. Password for the LDAP ID that performs a search of the LDAP tree for user information.");
+    private final FieldDescriptor ldapBindPassword = fieldWithPath("config.bindPassword").required().type(STRING).description("Used with `search-and-bind` and `search-and-compare`. Password for the LDAP ID that performs a search of the LDAP tree for user information. It is never returned in a response, including the error response of a failed create or update. An update that leaves it out keeps the stored value.");
     private final FieldDescriptor ldapUserSearchBase = fieldWithPath("config.userSearchBase").optional("dc=test,dc=com").type(STRING).description("Used with `search-and-bind` and `search-and-compare`. Define a base where the search starts at.");
     private final FieldDescriptor ldapUserSearchFilter = fieldWithPath("config.userSearchFilter").optional("cn={0}").type(STRING).description("Used with `search-and-bind` and `search-and-compare`. Search filter used. Takes one parameter, user ID defined as `{0}`");
     private final FieldDescriptor ldapGroupSearchBase = fieldWithPath("config.groupSearchBase").required().type(STRING).description("Search start point for a user group membership search, use the value `memberOf` to skip group search, and use the memberOf attributes of the user.");
@@ -611,12 +620,13 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                 fieldWithPath("config.jwtClientAuthentication").constrained("Required if `config.authMethod` is set to `private_key_jwt`").type(OBJECT).description("<small><mark>UAA 76.5.0</mark></small> Only effective if relyingPartySecret is not set or null. Creates private_key_jwt client authentication according to OIDC or OAuth2 (RFC 7523) standard. " +
                         "<br>For standard OIDC compliance, set this field to `true`. Alternatively, you can further configure the created JWT for client authentication by setting this parameter to an Object containing sub-parameters, e.g. if your IdP follows OAuth2 standard according to RFC 7523. The supported sub-parameters are" +
                         "<ul><li>    `kid`  <small><mark>UAA 76.18.0</mark></small> Optional custom key from your defined keys, defaults to `activeKeyId` from token policy section</li>" +
-                        "<li>        `key`  <small><mark>UAA 77.4.0</mark></small> Optional custom private key, used to generate the client JWT signature, defaults to key from token policy, depending on `kid` </li>" +
+                        "<li>        `key`  <small><mark>UAA 77.4.0</mark></small> Optional custom private key, used to generate the client JWT signature, defaults to key from token policy, depending on `kid`. Not returned by read operations when it is set inline or as a reference with a default value (`${name:default}`); an update that omits such a key keeps the stored key, so an update that changes `kid` or `cert` sends the matching `key`. A `${name}` reference is returned, and an update that omits it removes it </li>" +
                         "<li>        `cert` <small><mark>UAA 77.4.0</mark></small> Optional custom X509 certificate, related to key, used to generate the client JWT with x5t header, defaults to a cert from token policy or omits x5t header </li>" +
+                        "<li>        `alg`  <small><mark>UAA 77.4.0</mark></small> Optional signing algorithm for `key`, defaults to `RS256`. Set it for a key of another type, for example `ES256` for an EC key</li>" +
                         "<li>        `sub`  Optional custom subject, see RFC 7523, defaults to `relyingPartyId` for OIDC compliance</li>" +
                         "<li>        `iss`  Optional custom issuer, see RFC 7523, defaults to `relyingPartyId` for OIDC compliance</li>" +
-                        "<li>        `aud`  Optional custom audience, see RFC 7523, defaults to `tokenUrl` for OIDC compliance</li></ul><p>" +
-                        "The values in the list can be a reference to another section in uaa yaml, e.g. define for key a reference like ${\"jwt.client.key\"}. This will load the private key from yaml context jwt.client.key. The advantage is, that you can use a single key for many IdP configurations and the key itself is not persistent in the UAA DB.</p>"),
+                        "<li>        `aud`  Optional custom audience, see RFC 7523, defaults to `tokenUrl` for OIDC compliance</li></ul>" +
+                        "<p>The values of `kid`, `key`, `cert` and `alg` can be a reference to a property of the UAA configuration (uaa.yml), so that one key can be used for many identity providers without storing it in the UAA database. For example, `key` set to `${jwt.client.key}` loads the private key from the property `jwt.client.key`. The name of the property must start with `jwt.client.` or `global.jwk.`, and its last part must be the name of the sub-parameter (`jwt.client.key` for `key`, `jwt.client.cert` for `cert`). `sub`, `iss` and `aud` cannot be a reference. A reference that does not follow these rules is rejected when the identity provider is created or updated. For an identity provider that is already stored, a login fails if `kid`, `key`, `cert` or `alg` has such a reference, and `sub`, `iss` and `aud` use their defaults. A login also fails if the property that `key` references does not hold a PEM private key. References are read in the `uaa` zone, and in another zone only for an identity provider with an alias; elsewhere a reference is not read, and its default value (`${name:default}`) is used if it has one.</p>"),
         }, attributeMappingFields));
 
         Snippet requestFields = requestFields(
@@ -726,12 +736,13 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                 fieldWithPath("config.jwtClientAuthentication").constrained("Required if `config.authMethod` is set to `private_key_jwt`").type(OBJECT).description("<small><mark>UAA 76.5.0</mark></small> Only effective if relyingPartySecret is not set or null. Creates private_key_jwt client authentication according to OIDC or OAuth2 (RFC 7523) standard. " +
                         "<br>For standard OIDC compliance, set this field to `true`. Alternatively, you can further configure the created JWT for client authentication by setting this parameter to an Object containing sub-parameters, e.g. if your IdP follows OAuth2 standard according to RFC 7523. The supported sub-parameters are" +
                         "<ul><li>    `kid`  <small><mark>UAA 76.18.0</mark></small> Optional custom key from your defined keys, defaults to `activeKeyId` from token policy section</li>" +
-                        "<li>        `key`  <small><mark>UAA 77.4.0</mark></small> Optional custom private key, used to generate the client JWT signature, defaults to key from token policy, depending on `kid` </li>" +
+                        "<li>        `key`  <small><mark>UAA 77.4.0</mark></small> Optional custom private key, used to generate the client JWT signature, defaults to key from token policy, depending on `kid`. Not returned by read operations when it is set inline or as a reference with a default value (`${name:default}`); an update that omits such a key keeps the stored key, so an update that changes `kid` or `cert` sends the matching `key`. A `${name}` reference is returned, and an update that omits it removes it </li>" +
                         "<li>        `cert` <small><mark>UAA 77.4.0</mark></small> Optional custom X509 certificate, related to key, used to generate the client JWT with x5t header, defaults to a cert from token policy or omits x5t header </li>" +
+                        "<li>        `alg`  <small><mark>UAA 77.4.0</mark></small> Optional signing algorithm for `key`, defaults to `RS256`. Set it for a key of another type, for example `ES256` for an EC key</li>" +
                         "<li>        `sub`  Optional custom subject, see RFC 7523, defaults to `relyingPartyId` for OIDC compliance</li>" +
                         "<li>        `iss`  Optional custom issuer, see RFC 7523, defaults to `relyingPartyId` for OIDC compliance</li>" +
-                        "<li>        `aud`  Optional custom audience, see RFC 7523, defaults to `tokenUrl` for OIDC compliance</li></ul><p>" +
-                        "The values in the list can be a reference to another section in uaa yaml, e.g. define for key a reference like ${\"jwt.client.key\"}. This will load the private key from yaml context jwt.client.key. The advantage is, that you can use a single key for many IdP configurations and the key itself is not persistent in the UAA DB.</p>"),
+                        "<li>        `aud`  Optional custom audience, see RFC 7523, defaults to `tokenUrl` for OIDC compliance</li></ul>" +
+                        "<p>The values of `kid`, `key`, `cert` and `alg` can be a reference to a property of the UAA configuration (uaa.yml), so that one key can be used for many identity providers without storing it in the UAA database. For example, `key` set to `${jwt.client.key}` loads the private key from the property `jwt.client.key`. The name of the property must start with `jwt.client.` or `global.jwk.`, and its last part must be the name of the sub-parameter (`jwt.client.key` for `key`, `jwt.client.cert` for `cert`). `sub`, `iss` and `aud` cannot be a reference. A reference that does not follow these rules is rejected when the identity provider is created or updated. For an identity provider that is already stored, a login fails if `kid`, `key`, `cert` or `alg` has such a reference, and `sub`, `iss` and `aud` use their defaults. A login also fails if the property that `key` references does not hold a PEM private key. References are read in the `uaa` zone, and in another zone only for an identity provider with an alias; elsewhere a reference is not read, and its default value (`${name:default}`) is used if it has one.</p>"),
                 fieldWithPath("config.attributeMappings.user_name").optional("sub").type(STRING).description("Map `user_name` to the attribute for user name in the provider assertion or token. The default for OpenID Connect is `sub`."),
                 fieldWithPath("config.additionalAuthzParameters").optional(null).type(OBJECT).description("<small><mark>UAA 76.17.0</mark></small>Map of key-value pairs that are added as additional parameters for grant type `authorization_code`. For example, configure an entry with key `token_format` and value `jwt`."),
                 fieldWithPath("config.prompts[]").optional(null).type(ARRAY).description("List of fields that users are prompted on to the OIDC provider through the password grant flow. Defaults to username, password, and passcode. Any additional prompts beyond username, password, and passcode will be forwarded on to the OIDC provider."),
@@ -970,7 +981,7 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                                 headerWithName("X-Identity-Zone-Id").description("May include this header to administer another zone if using `zones.<zoneId>.admin` or `zones.<zone id>.idps.read` or `uaa.admin` scope against the default UAA zone.").optional(),
                                 IDENTITY_ZONE_SUBDOMAIN_HEADER
                         ),
-                        commonRequestParams,
+                        listRequestParams,
                         responseFields));
     }
 
@@ -1007,12 +1018,39 @@ class IdentityProviderEndpointDocs extends EndpointDocs {
                                 headerWithName("X-Identity-Zone-Id").description("May include this header to administer another zone if using `zones.<zoneId>.admin` or `zones.<zone id>.idps.read` or `uaa.admin` scope against the default UAA zone.").optional(),
                                 IDENTITY_ZONE_SUBDOMAIN_HEADER
                         ),
-                        queryParameters(
-                                parameterWithName("rawConfig").optional("false").type(BOOLEAN).description("Flag indicating whether the response should use raw, unescaped JSON for the `config` field of the IDP, rather than the default behavior of encoding the JSON as a string."),
-                                parameterWithName("active_only").optional("false").type(BOOLEAN).description("Flag indicating whether only active IdPs should be returned or all."),
-                                parameterWithName("originKey").optional(null).type(STRING).description("<small><mark>UAA 77.10.0</mark></small> Return only IdPs with specific origin.")
-                        ),
+                        listRequestParams,
                         responseFields));
+    }
+
+    @Test
+    void getIdentityProvidersWithPagination() throws Exception {
+        mockMvc.perform(get("/identity-providers")
+                        .param("startIndex", "1")
+                        .param("count", "1")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andDo(document("{ClassName}/{methodName}", preprocessResponse(prettyPrint())));
+    }
+
+    @Test
+    void getIdentityProvidersWithInvalidPagination() throws Exception {
+        mockMvc.perform(get("/identity-providers")
+                        .param("count", "501")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest())
+                .andDo(document("{ClassName}/{methodName}"));
+
+        mockMvc.perform(get("/identity-providers")
+                        .param("startIndex", "0")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/identity-providers")
+                        .param("originKey", "uaa")
+                        .param("startIndex", "1")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

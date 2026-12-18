@@ -77,6 +77,10 @@ public class IsSelfCheck {
         return null;
     }
 
+    private boolean isClientOnly(Authentication authentication) {
+        return authentication instanceof OAuth2Authentication a && a.isClientOnly();
+    }
+
     protected String extractIdFromUrl(int pathParameterIndex, String pathInfo) {
         if (!hasText(pathInfo)) {
             return null;
@@ -90,16 +94,15 @@ public class IsSelfCheck {
         if (hasText(pathInfo) && hasText(tokenId)) {
             try {
                 RevocableToken revocableToken = tokenProvisioning.retrieve(tokenId, IdentityZoneHolder.get().getId());
-                String clientIdFromToken = revocableToken.getClientId();
-                String clientIdFromAuthentication = extractClientIdFromAuthentication(SecurityContextHolder.getContext().getAuthentication());
-                if (clientIdFromToken.equals(clientIdFromAuthentication)) {
-                    return true;
-                }
+                Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
                 String userIdFromToken = revocableToken.getUserId();
-                String userIdFromAuthentication = extractUserIdFromAuthentication(SecurityContextHolder.getContext().getAuthentication());
+                String userIdFromAuthentication = extractUserIdFromAuthentication(authentication);
                 if (hasText(userIdFromToken) && userIdFromToken.equals(userIdFromAuthentication)) {
                     return true;
                 }
+                // a client that authenticated without a user revokes the tokens issued to it, a user of that client does not
+                return isClientOnly(authentication)
+                        && revocableToken.getClientId().equals(extractClientIdFromAuthentication(authentication));
             } catch (EmptyResultDataAccessException _) {
                 logger.debug("Token not found:{}", tokenId);
             }

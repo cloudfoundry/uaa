@@ -47,14 +47,19 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.IncorrectResultSizeDataAccessException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.Assert;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -125,13 +130,21 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
 
     public static final String HARD_DELETE_OF_GROUP_MEMBERS_BY_PROVIDER = "delete from group_membership where identity_zone_id = ? and origin = ?";
 
+    public static final String HARD_DELETE_OF_USER_INFO_BY_ZONE = "delete from user_info where user_id in (select id from users where identity_zone_id = ?)";
+
+    public static final String HARD_DELETE_OF_USER_INFO_BY_PROVIDER = "delete from user_info where user_id in (select id from users where identity_zone_id = ? and origin = ?)";
+
     public static final String HARD_DELETE_BY_ZONE = "delete from users where identity_zone_id = ?";
 
     public static final String HARD_DELETE_BY_PROVIDER = "delete from users where identity_zone_id = ? and origin = ?";
 
     public static final String USER_COUNT_BY_ZONE = "select count(*) from users where identity_zone_id = ?";
 
+    public static final String LOCK_ZONE_FOR_USER_LIMIT = "select id from identity_zone where id = ? for update";
+
     protected final JdbcTemplate jdbcTemplate;
+
+    private final TransactionTemplate userLimitTransactionTemplate;
 
     private final PasswordEncoder passwordEncoder;
 
@@ -154,11 +167,15 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
             @Qualifier("scimUserQueryConverter") final SearchQueryConverter queryConverter,
             @Qualifier("scimJoinQueryConverter") final SearchQueryConverter joinConverter,
             final TimeService timeService,
-            @Value("${scim.delete.deactivate:false}") final boolean deactivateOnDelete
+            @Value("${scim.delete.deactivate:false}") final boolean deactivateOnDelete,
+            final TransactionTemplate transactionTemplate
     ) {
         super(namedJdbcTemplate, pagingListFactory, mapper);
         Assert.notNull(namedJdbcTemplate, "JdbcTemplate required");
         this.jdbcTemplate = namedJdbcTemplate.getJdbcTemplate();
+        // Keep the shared template's defaults unchanged; join any caller's transaction, which must also be READ_COMMITTED.
+        this.userLimitTransactionTemplate = new TransactionTemplate(transactionTemplate.getTransactionManager(), transactionTemplate);
+        this.userLimitTransactionTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         setQueryConverter(queryConverter);
         this.passwordEncoder = passwordEncoder;
         this.jdbcIdentityZoneProvisioning = jdbcIdentityZoneProvisioning;
@@ -254,6 +271,47 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
     @Override
     public ScimUser create(final ScimUser user, String zoneId) {
         UserConfig userConfig = getUserConfig(zoneId);
+        String aliasZoneId = user.getAliasZid();
+        // The first user of an alias pair must reserve both limited zones before either insert.
+        // The alias user itself already has an alias ID and only needs its own zone lock.
+        boolean lockAliasZone = hasUserLimit(userConfig) && hasText(aliasZoneId)
+                && !hasText(user.getAliasId()) && !aliasZoneId.equals(zoneId)
+                && hasUserLimit(getUserConfig(aliasZoneId));
+        final String id;
+        if (hasUserLimit(userConfig)) {
+            // Serialize creates in the zone so that the user count and the insert cannot interleave.
+            // The zone lock is held until the transaction ends, including a joined caller transaction.
+            id = userLimitTransactionTemplate.execute(_ -> {
+                jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+                    if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED) {
+                        throw new IllegalTransactionStateException("User creation in a zone with a user limit requires READ_COMMITTED isolation");
+                    }
+                    return null;
+                });
+                // Lock both zone rows in ascending id order so that mirrored alias creates
+                // (A with alias in B, and B with alias in A) cannot deadlock each other.
+                if (lockAliasZone && aliasZoneId.compareTo(zoneId) < 0) {
+                    lockZoneForUserLimit(aliasZoneId);
+                }
+                lockZoneForUserLimit(zoneId);
+                if (lockAliasZone && aliasZoneId.compareTo(zoneId) > 0) {
+                    lockZoneForUserLimit(aliasZoneId);
+                }
+                return insertUser(user, zoneId, userConfig);
+            });
+        } else {
+            id = insertUser(user, zoneId, userConfig);
+        }
+        return retrieve(id, zoneId);
+    }
+
+    private void lockZoneForUserLimit(String zoneId) {
+        if (jdbcTemplate.queryForList(LOCK_ZONE_FOR_USER_LIMIT, String.class, zoneId).isEmpty()) {
+            throw new InvalidScimResourceException("Invalid identity zone id: %s".formatted(zoneId));
+        }
+    }
+
+    private String insertUser(final ScimUser user, String zoneId, UserConfig userConfig) {
         validateUserLimit(zoneId, userConfig);
         if (!hasText(user.getOrigin())) {
             user.setOrigin(OriginKeys.UAA);
@@ -306,7 +364,7 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
             Map<String, Object> userDetails = Collections.singletonMap("origin", userOrigin);
             throw new ScimResourceAlreadyExistsException("Username already in use: " + user.getUserName(), userDetails);
         }
-        return retrieve(id, zoneId);
+        return id;
     }
 
     protected Timestamp getPasswordLastModifiedTimestamp(Timestamp t) {
@@ -546,12 +604,14 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
     @Override
     public int deleteByIdentityZone(String zoneId) {
         jdbcTemplate.update(HARD_DELETE_OF_GROUP_MEMBERS_BY_ZONE, zoneId);
+        jdbcTemplate.update(HARD_DELETE_OF_USER_INFO_BY_ZONE, zoneId);
         return jdbcTemplate.update(HARD_DELETE_BY_ZONE, zoneId);
     }
 
     @Override
     public int deleteByOrigin(String origin, String zoneId) {
         jdbcTemplate.update(HARD_DELETE_OF_GROUP_MEMBERS_BY_PROVIDER, zoneId, origin);
+        jdbcTemplate.update(HARD_DELETE_OF_USER_INFO_BY_PROVIDER, zoneId, origin);
         return jdbcTemplate.update(HARD_DELETE_BY_PROVIDER, zoneId, origin);
     }
 
@@ -652,12 +712,14 @@ public class JdbcScimUserProvisioning extends AbstractQueryable<ScimUser>
         }
     }
 
+    private static boolean hasUserLimit(UserConfig userConfig) {
+        return userConfig != null && userConfig.getMaxUsers() > 0;
+    }
+
     private void validateUserLimit(String zoneId, UserConfig userConfig) {
-        // get the current limit of allowed users
-        long maxAllowedUsers = userConfig == null ? -1 : userConfig.getMaxUsers();
-        // check, if there is a limit (>0), that the limit is not reached with one user more (getUsersCountForZone + 1)
-        if (maxAllowedUsers > 0 && maxAllowedUsers < (getUsersCountForZone(zoneId) + 1)) {
-            throw new InvalidScimResourceException("The maximum allowed numbers of users: " + maxAllowedUsers
+        // check, if there is a limit, that the limit is not reached with one user more (getUsersCountForZone + 1)
+        if (hasUserLimit(userConfig) && userConfig.getMaxUsers() < (getUsersCountForZone(zoneId) + 1)) {
+            throw new InvalidScimResourceException("The maximum allowed numbers of users: " + userConfig.getMaxUsers()
                     + " is reached already in Identity Zone " + zoneId);
         }
     }

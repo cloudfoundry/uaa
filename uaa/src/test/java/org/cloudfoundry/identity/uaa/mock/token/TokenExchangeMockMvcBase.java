@@ -410,7 +410,7 @@ public class TokenExchangeMockMvcBase extends AbstractTokenMockMvcTests {
         claims.setSub(sub);
         claims.setIss(sub);
         claims.setJti(UUID.randomUUID().toString().replace("-", ""));
-        claims.setIat((int) Instant.now().minusSeconds(120).getEpochSecond());
+        claims.setIat(Instant.now().minusSeconds(120).getEpochSecond());
         claims.setExp(Instant.now().plusSeconds(300).getEpochSecond());
         JsonWebKey jsonWebKey = clientJwtConfiguration.getJwkSet().getKeys().getFirst();
         KeyInfo signingKeyInfo = getPrivateKey(issuer);

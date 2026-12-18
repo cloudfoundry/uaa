@@ -12,6 +12,7 @@ import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
 import org.cloudfoundry.identity.uaa.provider.NoSuchClientException;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
+import org.cloudfoundry.identity.uaa.zone.MtlsResourcePolicy;
 import org.cloudfoundry.identity.uaa.zone.MultitenantJdbcClientDetailsService;
 import org.cloudfoundry.identity.uaa.zone.beans.IdentityZoneManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -309,6 +310,22 @@ class ClientAdminBootstrapTests {
         map.put("jwks", "{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"alg\":\"RS256\",\"n\":\"u_A1S-WoVAnHlNQ_1HJmOPBVxIdy1uSNsp5JUF5N4KtOjir9EgG9HhCFRwz48ykEukrgaK4ofyy_wRXSUJKW7Q\"}");
         UaaClientDetails clientDetails = (UaaClientDetails) doSimpleTest(map, clientAdminBootstrap, multitenantJdbcClientDetailsService, clients);
         assertThat(clientDetails.getClientJwtConfig()).isNotNull();
+    }
+
+    // Guard: a key set configured for a client in uaa.yml that repeats a kid is stored as before, with the last key
+    // of that kid, and does not stop the bootstrap.
+    @Test
+    void simpleAddClientWithJwkSetThatRepeatsAKidKeepsTheLastKey() {
+        Map<String, Object> map = new HashMap<>();
+        map.put("id", "foo-jwks-repeated-kid");
+        map.put("secret", "bar");
+        map.put("scope", "openid");
+        map.put("authorized-grant-types", GRANT_TYPE_AUTHORIZATION_CODE);
+        map.put("authorities", "uaa.none");
+        map.put("redirect-uri", "http://localhost/callback");
+        map.put("jwks", "{\"keys\":[{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"n\":\"first\"},{\"kty\":\"RSA\",\"e\":\"AQAB\",\"kid\":\"key-1\",\"n\":\"last\"}]}");
+        UaaClientDetails clientDetails = (UaaClientDetails) doSimpleTest(map, clientAdminBootstrap, multitenantJdbcClientDetailsService, clients);
+        assertThat(clientDetails.getClientJwtConfig()).contains("last").doesNotContain("first");
     }
 
     @Test
@@ -749,6 +766,40 @@ class ClientAdminBootstrapTests {
         } finally {
             IdentityZoneHolder.setProvisioning(null);
             saved.getConfig().getMtls().setTrustBundles(Map.of());
+            zones.update(saved);
+        }
+    }
+
+    @Test
+    void bootstrapClientResourcePolicyReferenceIsValidatedAgainstTheSavedDefaultZone() {
+        org.cloudfoundry.identity.uaa.zone.JdbcIdentityZoneProvisioning zones =
+                new org.cloudfoundry.identity.uaa.zone.JdbcIdentityZoneProvisioning(jdbcTemplate);
+        IdentityZone saved = zones.retrieve(IdentityZone.getUaaZoneId());
+        MtlsResourcePolicy policy = new MtlsResourcePolicy();
+        policy.setAllowedResources(List.of("https://sts.amazonaws.com"));
+        saved.getConfig().getMtls().setResourcePolicies(Map.of("federation", policy));
+        zones.update(saved);
+        IdentityZone cached = IdentityZone.getUaa();
+        cached.getConfig().getMtls().setEnabled(true);
+        IdentityZoneHolder.set(cached);
+        IdentityZoneHolder.setProvisioning(zones);
+        try {
+            Map<String, Object> map = createClientMap("foo");
+            map.put("authorized-grant-types", GRANT_TYPE_CLIENT_CREDENTIALS);
+            map.put(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_CA, VALID_CERT);
+            map.put(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_SUBJECT_DN, "CN=app");
+            map.put(TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF, "federation");
+            clients.put((String) map.get("id"), map);
+
+            assertThatCode(() -> clientAdminBootstrap.afterPropertiesSet()).doesNotThrowAnyException();
+            assertThat(multitenantJdbcClientDetailsService.loadClientByClientId(
+                    (String) map.get("id"), IdentityZone.getUaaZoneId()).getAdditionalInformation())
+                    .containsEntry(
+                            TlsClientAuthConfiguration.TLS_CLIENT_AUTH_ALLOWED_RESOURCES_REF,
+                            "federation");
+        } finally {
+            IdentityZoneHolder.setProvisioning(null);
+            saved.getConfig().getMtls().setResourcePolicies(Map.of());
             zones.update(saved);
         }
     }

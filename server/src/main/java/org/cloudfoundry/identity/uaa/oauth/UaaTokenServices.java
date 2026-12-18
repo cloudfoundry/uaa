@@ -76,6 +76,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.authentication.InternalAuthenticationServiceException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
@@ -859,6 +860,12 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
 
         String scope = token.getScope().toString();
         long now = timeService.getCurrentTimeMillis();
+        boolean isRefreshTokenOpaque = isOpaque || OPAQUE.getStringValue().equals(getActiveTokenPolicy().getRefreshTokenFormat());
+        boolean refreshTokenRevocable = isRefreshTokenOpaque || getActiveTokenPolicy().isJwtRevocable();
+        boolean storeRefreshToken = refreshToken != null && refreshTokenRevocable;
+        if (storeRefreshToken && tokenIdToBeDeleted != null) {
+            deleteRotatedRefreshToken(tokenIdToBeDeleted);
+        }
         if (isRevocable) {
             RevocableToken revocableAccessToken = new RevocableToken()
                     .setTokenId(tokenId)
@@ -874,9 +881,7 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
             tokenProvisioning.upsert(tokenId, revocableAccessToken, IdentityZoneHolder.get().getId());
         }
 
-        boolean isRefreshTokenOpaque = isOpaque || OPAQUE.getStringValue().equals(getActiveTokenPolicy().getRefreshTokenFormat());
-        boolean refreshTokenRevocable = isRefreshTokenOpaque || getActiveTokenPolicy().isJwtRevocable();
-        if (refreshToken != null && refreshTokenRevocable) {
+        if (storeRefreshToken) {
             String zoneId = IdentityZoneHolder.get().getId();
             RevocableToken revocableRefreshToken = new RevocableToken()
                     .setTokenId(refreshToken.getJti())
@@ -889,11 +894,10 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
                     .setUserId(userId)
                     .setScope(scope)
                     .setValue(refreshToken.getValue());
-            enforceConcurrentSessionLimit(userId, clientId, resolveRefreshTokenUniqueLimit(client, clientId, zoneId), zoneId, refreshToken.getJti(), tokenIdToBeDeleted);
+            int sessionLimit = resolveRefreshTokenUniqueLimit(client, clientId, zoneId);
+            enforceConcurrentSessionLimit(userId, clientId, sessionLimit, zoneId, refreshToken.getJti(), tokenIdToBeDeleted);
             tokenProvisioning.createIfNotExists(revocableRefreshToken, zoneId);
-            if (tokenIdToBeDeleted != null) {
-                tokenProvisioning.delete(tokenIdToBeDeleted, -1, IdentityZoneHolder.getCurrentZoneId());
-            }
+            revokeRefreshTokensOverTheLimit(userId, clientId, sessionLimit, zoneId);
         }
 
         CompositeToken result = new CompositeToken(isOpaque ? tokenId : token.getValue());
@@ -1121,14 +1125,59 @@ public class UaaTokenServices implements AuthorizationServerTokenServices, Resou
         List<RevocableToken> candidatesToRevoke = allRefreshTokens.stream()
                 .filter(t -> !t.getTokenId().equals(newTokenId))
                 .filter(t -> tokenIdToBeDeleted == null || !t.getTokenId().equals(tokenIdToBeDeleted))
-                .sorted(Comparator.comparingLong(RevocableToken::getIssuedAt))
+                .sorted(Comparator.comparingLong(RevocableToken::getIssuedAt).thenComparing(RevocableToken::getTokenId))
                 .toList();
 
         for (int i = 0; i < numberToRevoke && i < candidatesToRevoke.size(); i++) {
-            tokenProvisioning.delete(candidatesToRevoke.get(i).getTokenId(), -1, zoneId);
+            revokeRefreshToken(candidatesToRevoke.get(i).getTokenId(), zoneId);
         }
 
         publish(new TokenRevocationEvent(userId, clientId, zoneId, SecurityContextHolder.getContext().getAuthentication()));
+    }
+
+    /**
+     * Requests that store a refresh token for the same user and client at the same time each count the tokens before
+     * they store their own, so together they can go over the limit. After storing its token, each request reads the
+     * tokens again and revokes the oldest ones over the limit. All of them pick the same ones, so they end at the
+     * limit. A non-positive limit means unlimited.
+     */
+    private void revokeRefreshTokensOverTheLimit(String userId, String clientId, int limit, String zoneId) {
+        if (limit <= 0) {
+            return;
+        }
+        List<RevocableToken> refreshTokens = ofNullable(tokenProvisioning.getUserTokens(userId, clientId, zoneId))
+                .orElseGet(Collections::emptyList)
+                .stream()
+                .filter(token -> REFRESH_TOKEN.equals(token.getResponseType()))
+                .sorted(Comparator.comparingLong(RevocableToken::getIssuedAt).thenComparing(RevocableToken::getTokenId))
+                .toList();
+        int numberToRevoke = refreshTokens.size() - limit;
+        if (numberToRevoke <= 0) {
+            return;
+        }
+        refreshTokens.subList(0, numberToRevoke).forEach(token -> revokeRefreshToken(token.getTokenId(), zoneId));
+        publish(new TokenRevocationEvent(userId, clientId, zoneId, SecurityContextHolder.getContext().getAuthentication()));
+    }
+
+    // A request that revokes it at the same time may have deleted it already; it is gone either way.
+    private void revokeRefreshToken(String tokenId, String zoneId) {
+        try {
+            tokenProvisioning.delete(tokenId, -1, zoneId);
+        } catch (EmptyResultDataAccessException _) {
+            // deleted by the other request
+        }
+    }
+
+    /**
+     * A rotated refresh token is used once. Of the requests that present it at the same time, only the one that
+     * deletes it gets new tokens. The others are refused as a later use is, before anything is stored for them.
+     */
+    private void deleteRotatedRefreshToken(String tokenId) {
+        try {
+            tokenProvisioning.delete(tokenId, -1, IdentityZoneHolder.getCurrentZoneId());
+        } catch (EmptyResultDataAccessException _) {
+            throw new TokenRevokedException("The token expired, was revoked, or the token ID is incorrect.");
+        }
     }
 
     public TokenPolicy getTokenPolicy() {

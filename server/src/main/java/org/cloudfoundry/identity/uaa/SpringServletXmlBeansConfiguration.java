@@ -20,7 +20,6 @@ import org.cloudfoundry.identity.uaa.login.Prompt;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.cloudfoundry.identity.uaa.oauth.provider.error.OAuth2AuthenticationEntryPoint;
 import org.cloudfoundry.identity.uaa.oauth.provider.error.WebResponseExceptionTranslator;
-import org.cloudfoundry.identity.uaa.oauth.provider.vote.ScopeVoter;
 import org.cloudfoundry.identity.uaa.provider.IdentityProviderProvisioning;
 import org.cloudfoundry.identity.uaa.provider.IdentityProviderWrapper;
 import org.cloudfoundry.identity.uaa.provider.LockoutPolicy;
@@ -30,7 +29,6 @@ import org.cloudfoundry.identity.uaa.provider.oauth.OidcMetadataFetcher;
 import org.cloudfoundry.identity.uaa.provider.saml.BootstrapSamlIdentityProviderData;
 import org.cloudfoundry.identity.uaa.resources.QueryableResourceManager;
 import org.cloudfoundry.identity.uaa.scim.jdbc.JdbcScimUserProvisioning;
-import org.cloudfoundry.identity.uaa.security.ContextSensitiveOAuth2WebSecurityExpressionHandler;
 import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.security.beans.SecurityContextAccessor;
 import org.cloudfoundry.identity.uaa.user.UaaUserDatabase;
@@ -40,6 +38,7 @@ import org.cloudfoundry.identity.uaa.zone.ClientSecretValidator;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneProvisioning;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneValidator;
 import org.cloudfoundry.identity.uaa.zone.Links;
+import org.cloudfoundry.identity.uaa.zone.MtlsResourcePolicy;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.cloudfoundry.identity.uaa.zone.TokenPolicy;
 import org.cloudfoundry.identity.uaa.zone.UserConfig;
@@ -55,10 +54,6 @@ import org.springframework.context.support.ReloadableResourceBundleMessageSource
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 import org.springframework.http.MediaType;
-import org.springframework.security.access.AccessDecisionVoter;
-import org.springframework.security.access.vote.AuthenticatedVoter;
-import org.springframework.security.access.vote.RoleVoter;
-import org.springframework.security.access.vote.UnanimousBased;
 import org.springframework.security.web.authentication.Http403ForbiddenEntryPoint;
 import org.springframework.security.web.authentication.session.ChangeSessionIdAuthenticationStrategy;
 import org.springframework.security.web.firewall.RequestRejectedHandler;
@@ -66,7 +61,6 @@ import org.springframework.web.accept.ContentNegotiationManagerFactoryBean;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -181,11 +175,6 @@ public class SpringServletXmlBeansConfiguration {
     }
 
     @Bean
-    ContextSensitiveOAuth2WebSecurityExpressionHandler oauthWebExpressionHandler() {
-        return new ContextSensitiveOAuth2WebSecurityExpressionHandler();
-    }
-
-    @Bean
     ReloadableResourceBundleMessageSource messageSource() {
         String basenames = System.getenv().get("CLOUDFOUNDRY_CONFIG_PATH");
         if (basenames != null) {
@@ -224,17 +213,6 @@ public class SpringServletXmlBeansConfiguration {
         OAuth2AuthenticationEntryPoint bean = new OAuth2AuthenticationEntryPoint();
         bean.setRealmName("UAA/oauth");
         return bean;
-    }
-
-    @Bean
-    UnanimousBased accessDecisionManager() {
-        List<AccessDecisionVoter<?>> voters = new ArrayList<>();
-        ScopeVoter scopeVoter = new ScopeVoter();
-        scopeVoter.setScopePrefix("scope=");
-        voters.add(scopeVoter);
-        voters.add(new RoleVoter());
-        voters.add(new AuthenticatedVoter());
-        return new UnanimousBased(voters);
     }
 
     @Bean
@@ -424,6 +402,9 @@ public class SpringServletXmlBeansConfiguration {
         bean.setMtlsEnabled(environment.getProperty("uaa.mtls.enabled", Boolean.class, false));
         bean.setMtlsTrustBundles(Binder.get(environment)
                 .bind("uaa.mtls.trust-bundles", Bindable.mapOf(String.class, String.class))
+                .orElse(Map.of()));
+        bean.setMtlsResourcePolicies(Binder.get(environment)
+                .bind("uaa.mtls.resource-policies", Bindable.mapOf(String.class, MtlsResourcePolicy.class))
                 .orElse(Map.of()));
         bean.setValidator(identityZoneValidator);
         bean.setClientSecretPolicy(defaultUaaClientSecretPolicy);

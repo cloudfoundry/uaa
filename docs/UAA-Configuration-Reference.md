@@ -28,6 +28,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
   - [LDAP](#ldap)
   - [Encryption](#encryption)
   - [Rate Limiting](#rate-limiting)
+  - [Cryptography Bill of Materials](#cryptography-bill-of-materials)
   - [REST Template (HTTP Client)](#rest-template-http-client)
   - [Tracing (Brave/Zipkin)](#tracing-bravezipkin)
   - [Health & Shutdown](#health--shutdown)
@@ -103,7 +104,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#jwttokensigning-alg) `jwt.token.signing-alg` | — (null)| Legacy signing algorithm|
 | [↪](#jwttokensigning-cert) `jwt.token.signing-cert` | — (null)| Legacy signing certificate|
 | [↪](#jwttokenrevocable) `jwt.token.revocable` | `false`| Make JWT tokens revocable|
-| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow tokens via query string|
+| [↪](#jwttokenquerystringenabled) `jwt.token.queryString.enabled` | `true`| Allow `GET` and a query string on `/oauth/token` and `/check_token`|
 | [↪](#jwttokenpolicyactivekeyid) `jwt.token.policy.activeKeyId` | — (null)| Active signing key ID|
 | [↪](#jwttokenpolicykeys) `jwt.token.policy.keys` | `{}`| Map of signing keys|
 | [↪](#jwttokenpolicyaccesstokenvalidityseconds) `jwt.token.policy.accessTokenValiditySeconds` | falls back to global| Access token validity (s)|
@@ -129,6 +130,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#clientmaxcount) `clientMaxCount` | `500`| Max clients returned by list endpoint|
 | [↪](#uaamtlsenabled) `uaa.mtls.enabled` | `false`| Enables RFC 8705 mutual-TLS client authentication|
 | [↪](#uaamtlstrust_bundles) `uaa.mtls.trust_bundles` | `{}` | Named mTLS CA bundles for the default identity zone |
+| [↪](#uaamtlsresource_policies) `uaa.mtls.resource_policies` | `{}` | Named mTLS allowed-resource policies for the default identity zone |
 
 ### Password Policy
 
@@ -211,6 +213,8 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#loginaliasentitiesenabled) `login.aliasEntitiesEnabled` | `false`| Enable alias entities|
 | [↪](#loginoauthproviders) `login.oauth.providers` | —| External OAuth/OIDC providers|
 | [↪](#loginoauthexternalgroupsfrommappedauthorities) `login.oauth.externalGroupsFromMappedAuthorities` | `false`| Use mapped UAA authorities for external OAuth external groups|
+| [↪](#jwtclient) `jwt.client.*` | —| Key material that `jwtClientAuthentication` of a provider can reference|
+| [↪](#globaljwk) `global.jwk.*` | —| Named key material that `jwtClientAuthentication` of a provider can reference|
 
 ### SAML Service Provider
 
@@ -287,6 +291,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 |----------|---------|-------------|
 | [↪](#ldapprofilefile) `ldap.profile.file` | —| LDAP profile configuration file|
 | [↪](#ldapbaseurl) `ldap.base.url` | —| LDAP server URL|
+| [↪](#comsunjndildapconnecttimeout) `com.sun.jndi.ldap.connect.timeout` | `180000` | Initial LDAP connection timeout in milliseconds |
 | [↪](#ldapbaseuserdn) `ldap.base.userDn` | —| LDAP bind DN|
 | [↪](#ldapbasepassword) `ldap.base.password` | —| LDAP bind password|
 | [↪](#ldapbasesearchbase) `ldap.base.searchBase` | —| LDAP search base DN|
@@ -316,6 +321,12 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#ratelimitloggingoption) `ratelimit.loggingOption` | `OnlyLimited`| Rate-limit logging mode|
 | [↪](#ratelimitcredentialid) `ratelimit.credentialID` | —| Regex for credential extraction|
 | [↪](#ratelimitlimitermappings) `ratelimit.limiterMappings` | `[]`| Rate-limit rules|
+
+### Cryptography Bill of Materials
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| [↪](#uaacbomenabled) `uaa.cbom.enabled` | `false`| Serve the CBOM to platform operators at `GET /cbom`|
 
 ### REST Template (HTTP Client)
 
@@ -948,8 +959,21 @@ token store, allowing them to be revoked before expiration.
 **Source:** `@Value("${jwt.token.queryString.enabled:true}")` in [`SpringServletXmlBeansConfiguration`](../server/src/main/java/org/cloudfoundry/identity/uaa/SpringServletXmlBeansConfiguration.java)
 **Type:** `boolean`
 
-When `true`, allows access tokens to be passed via query string parameters.
-Disable for increased security (tokens in query strings may be logged).
+When `true`, the `/oauth/token` endpoint also answers `GET` and accepts a query string on `POST`, and the
+`/check_token` endpoint accepts `GET` with the token in the query string.
+When `false`, both endpoints accept `POST` only and refuse a query string: a `GET` is answered with `405`, and a `POST`
+with a query string with `406` (`query_string_not_allowed`). Parameters in the form body of a `POST` work with either
+value.
+
+The cf CLI sends `login_hint` in the query string of the `POST` to `/oauth/token` when a user logs in with an origin
+(`cf login --origin`). Keep the setting `true` while such logins are in use.
+
+URLs can be recorded by proxies and other systems that log requests. gorouter logs the query string of `GET` requests unless
+`router.redact_query_parameters` is `hash` or `all`, and that setting acts on `GET` requests only: the query string of
+any other method is always logged.
+
+The setting does not apply to the `access_token` request parameter, which the protected endpoints accept when no bearer
+token is found in the `Authorization` header. That parameter is deprecated, see the note in [UAA-APIs.rst](UAA-APIs.rst).
 
 [Back to table](#jwt-token-policy)
 
@@ -1079,7 +1103,12 @@ boolean values are still supported and parsed as follows:
 When the limit is reached, the **oldest** refresh token is revoked to make room for the new
 one. Enforcement only takes effect when refresh tokens are revocable/stored (opaque
 refresh tokens are always stored; JWT refresh tokens require `jwt.token.revocable` to
-be `true` so UAA can track and delete them).
+be `true` so UAA can track and delete them). Tokens issued at the same millisecond are
+ordered by token ID to choose which one to revoke.
+
+The limit also holds when several requests issue refresh tokens for the same user and
+client at the same time: after storing its refresh token, each request revokes the oldest
+refresh tokens over the limit.
 
 Per-client overrides are supported: set `refreshTokenUnique` in the client's
 `additionalInformation` map to an integer to override the zone-level policy for that
@@ -1109,7 +1138,15 @@ jwt:
 **Type:** `boolean`
 
 When `true`, a new refresh token is issued each time the current refresh token is used
-to obtain a new access token (refresh token rotation).
+to obtain a new access token (refresh token rotation). A refresh by a client that
+authenticates without a client secret (see [`oauth.client.allowpublic`](#oauthclientallowpublic))
+always rotates the refresh token.
+
+When refresh tokens are stored (opaque refresh tokens, or JWT refresh tokens with
+`jwt.token.revocable` set to `true`), a rotated refresh token can be used once. When
+several requests present it at the same time, one of them gets the new tokens and the
+others get `401` with error `invalid_token`, the same answer as for a refresh token that
+was used before.
 
 [Back to table](#jwt-token-policy)
 
@@ -1396,6 +1433,57 @@ An authenticated client administrator can list names through `GET /oauth/mtls/tr
 not returned. See [Named CA trust bundles](UAA-Client-Authentication.md#named-ca-trust-bundles).
 
 **Related Properties:** `uaa.mtls.enabled`
+
+[Back to table](#oauth-clients--users)
+
+---
+
+### `uaa.mtls.resource_policies`
+
+**Default:** `{}`
+**Type:** `Map<String, { allowed_resources: List<String> }>`
+**Source:** `Binder` in
+[configuration wiring](../server/src/main/java/org/cloudfoundry/identity/uaa/SpringServletXmlBeansConfiguration.java)
+
+Defines named RFC 8707 allowed-resource policies for mTLS clients in the default UAA identity
+zone. Policy names are case-sensitive and follow the trust-bundle name rules: 1 to 128 letters,
+digits, dots, underscores, or hyphens, starting with a letter or digit. Each
+`allowed_resources` list must be non-empty. Every entry must be an absolute URI without a
+fragment.
+Use quoted bracket notation for YAML policy names containing dots or underscores, for example
+`"[prod.federation]"`, to preserve the literal name during Spring Boot map binding.
+
+```yaml
+uaa:
+  mtls:
+    resource_policies:
+      cf-workload-federation:
+        allowed_resources:
+          - https://sts.amazonaws.com
+          - api://AzureADTokenExchange
+      "[prod.federation]":
+        allowed_resources:
+          - https://sts.amazonaws.com
+```
+
+Clients select a policy with `tls-client-auth-allowed-resources-ref`. The reference is mutually
+exclusive with both `tls-client-auth-allowed-resources` and `tls-client-auth-aud-templates`.
+Unknown or blank references are rejected during client create, update, and `oauth.clients`
+bootstrap.
+
+UAA resolves the policy from the client's current identity zone on every token request. Updating
+the list therefore affects subsequent requests without rewriting client registrations. Removing
+a resource denies new requests for it; removing the referenced policy fails explicit resource
+requests closed as `invalid_target`. Existing tokens are not changed. No lookup falls back to
+another zone.
+
+Other zones configure the equivalent `config.mtls.resourcePolicies` map through the
+identity-zone API, with `allowedResources` as the nested list property. Default-zone YAML is
+reapplied at startup. A startup that changes the policies records an
+`MtlsResourcePoliciesModified` audit event, as an identity-zone API change does; see
+[auditing](UAA-Client-Authentication.md#auditing-resource-requests-and-policy-changes).
+
+**Related Properties:** `uaa.mtls.enabled`, `uaa.mtls.trust_bundles`
 
 [Back to table](#oauth-clients--users)
 
@@ -2197,6 +2285,9 @@ External OAuth 2.0 and OIDC provider definitions. Each provider entry includes:
 - `scopes` — List of scopes to request
 - `linkText` — Text for the login link
 - `relyingPartyId` / `relyingPartySecret` — Client credentials
+- `jwtClientAuthentication` — `true`, or a map with `kid`, `key`, `cert`, `alg`, `sub`, `iss` and `aud`, to authenticate
+  to the provider with a signed client assertion (`private_key_jwt`) instead of `relyingPartySecret`. `kid`, `key`,
+  `cert` and `alg` can reference key material in [`jwt.client.*`](#jwtclient) or [`global.jwk.*`](#globaljwk)
 - `attributeMappings` — Attribute mapping configuration
 - `skipSslValidation` — Skip TLS validation when calling the provider. This disables both
   certificate chain validation and hostname verification, offering no protection against
@@ -2223,6 +2314,91 @@ When `false` (default), external OAuth login populates `UaaAuthentication` exter
 authorities **before** UAA group mapping (`externalAuthorities`). When `true`, external group names are taken from
 **mapped** UAA authorities (`authorities` after `mapExternalGroups`), for deployments that want downstream
 external-group membership logic to follow mapped group or scope names instead of raw IdP values.
+
+[Back to table](#login--branding)
+
+---
+
+### `jwt.client.*`
+
+**Default:** — (not set)
+**Source:** read only through a reference in `jwtClientAuthentication`, in
+[`JwtClientAuthentication`](../server/src/main/java/org/cloudfoundry/identity/uaa/oauth/jwt/JwtClientAuthentication.java)
+**Type:** `String` properties
+
+Key material for the signed client assertion (`private_key_jwt`) that UAA sends to an external OIDC provider. Keeping it
+here keeps it out of the UAA database and lets several providers share it. The `jwtClientAuthentication` of a provider
+in [`login.oauth.providers`](#loginoauthproviders), or of one created through the API, references a property with
+`${name}`, for example `key: ${jwt.client.key}`.
+
+- Only `kid`, `key`, `cert` and `alg` can reference a property; `sub`, `iss` and `aud` cannot.
+- The last part of the property name must be the name of the option: `jwt.client.key` for `key`, `jwt.client.cert` for
+  `cert`. Names can be nested, for example `jwt.client.team-a.key`.
+- A property referenced by `key` must hold a PEM private key.
+- [`global.jwk.*`](#globaljwk) follows the same rules.
+
+A provider created or updated through the API with another reference is rejected. For a provider in
+`login.oauth.providers`, UAA logs a warning for each such reference at startup. At login, such a reference in `kid`,
+`key`, `cert` or `alg` makes the login fail, and `sub`, `iss` and `aud` use their defaults. See also
+[OpenID Connect: Communication to the IdP via Private Key JWT](UAA-Alias-Entities.md#openid-connect-communication-to-the-idp-via-private-key-jwt).
+
+**Example:**
+
+```yaml
+jwt:
+  client:
+    key: |
+      -----BEGIN RSA PRIVATE KEY-----
+      ...
+      -----END RSA PRIVATE KEY-----
+    cert: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+login:
+  oauth:
+    providers:
+      my-oidc:
+        type: oidc1.0
+        discoveryUrl: https://idp.example.com/.well-known/openid-configuration
+        relyingPartyId: uaa
+        jwtClientAuthentication:
+          kid: client-key-1
+          key: ${jwt.client.key}
+          cert: ${jwt.client.cert}
+```
+
+[Back to table](#login--branding)
+
+---
+
+### `global.jwk.*`
+
+**Default:** — (not set)
+**Source:** read only through a reference in `jwtClientAuthentication`, in
+[`JwtClientAuthentication`](../server/src/main/java/org/cloudfoundry/identity/uaa/oauth/jwt/JwtClientAuthentication.java).
+In BOSH deployments it is rendered from the `uaa.global.jwk` property of uaa-release.
+**Type:** map of named entries; each entry holds `key` and `cert`, and can hold `kid` and `alg`
+
+Named key material for the signed client assertion, with the same rules as [`jwt.client.*`](#jwtclient). A provider
+references an entry by its name, for example `key: ${global.jwk.oidc-trust.key}` and
+`cert: ${global.jwk.oidc-trust.cert}`.
+
+**Example:**
+
+```yaml
+global:
+  jwk:
+    oidc-trust:
+      key: |
+        -----BEGIN RSA PRIVATE KEY-----
+        ...
+        -----END RSA PRIVATE KEY-----
+      cert: |
+        -----BEGIN CERTIFICATE-----
+        ...
+        -----END CERTIFICATE-----
+```
 
 [Back to table](#login--branding)
 
@@ -2557,7 +2733,7 @@ Maximum time (in seconds) a preflight response can be cached for default CORS re
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all.
+Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2569,7 +2745,7 @@ Regex patterns for URIs that allow CORS requests (non-XHR). Default permits all.
 **Source:** [`CorsProperties.DefaultAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed CORS origins (non-XHR).
+Regex patterns for allowed CORS origins (non-XHR). Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2629,7 +2805,7 @@ Maximum preflight cache time for XHR CORS requests.
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for URIs that allow XHR CORS requests.
+Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2641,7 +2817,7 @@ Regex patterns for URIs that allow XHR CORS requests.
 **Source:** [`CorsProperties.XhrAllowed`](../server/src/main/java/org/cloudfoundry/identity/uaa/CorsProperties.java)
 **Type:** `List<String>`
 
-Regex patterns for allowed XHR CORS origins.
+Regex patterns for allowed XHR CORS origins. Patterns use RE2/J syntax and are matched in time linear in the input. Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns that are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2840,6 +3016,24 @@ Path to the LDAP profile configuration file. Determines the bind mode:
 **Type:** `String`
 
 LDAP server URL (e.g. `ldap://localhost:389/` or `ldaps://ldap.example.com:636/`).
+
+[Back to table](#ldap)
+
+---
+
+### `com.sun.jndi.ldap.connect.timeout`
+
+**Default:** `180000` (3 minutes)
+**Source:** JVM system property
+**Type:** Positive integer (milliseconds)
+
+UAA passes this value to JNDI for every LDAP identity provider. JNDI uses it for the
+TCP connection with `ldap://` and for the initial LDAP bind response. On OpenJDK 25 and 27,
+the LDAP provider also applies it as the socket read timeout for the initial `ldaps://` TLS
+handshake. The operating system controls LDAPS TCP connection timing. StartTLS negotiates separately.
+
+For example, start UAA with `-Dcom.sun.jndi.ldap.connect.timeout=10000` to use
+a 10-second timeout.
 
 [Back to table](#ldap)
 
@@ -3134,6 +3328,22 @@ ratelimit:
 ```
 
 [Back to table](#rate-limiting)
+
+---
+
+### `uaa.cbom.enabled`
+
+**Default:** `false`
+**Source:** [`UaaProperties.Cbom`](../server/src/main/java/org/cloudfoundry/identity/uaa/UaaProperties.java)
+**Type:** `boolean`
+
+When `true`, `GET /cbom` returns a Cryptography Bill of Materials (CycloneDX 1.7, ECMA-424) for this UAA.
+It includes metadata about token signing keys, SAML keys and certificates, inline client JWT verification
+keys, and the algorithms they use. Send a default-zone `uaa.admin` bearer token in the `Authorization` header.
+UAA audits each successful read. See
+[UAA-CBOM.md](UAA-CBOM.md).
+
+[Back to table](#cryptography-bill-of-materials)
 
 ---
 

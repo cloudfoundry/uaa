@@ -133,6 +133,8 @@ public class ApprovalsAdminEndpoints implements InitializingBean {
     @PutMapping("/approvals")
     @ResponseBody
     public List<Approval> updateApprovals(@RequestBody Approval[] approvals) {
+        Assert.notNull(approvals, "Approvals must not be null");
+        Assert.noNullElements(approvals, "Approval entries must not be null");
         String currentUserId = getCurrentUserId();
         logger.debug("Updating approvals for user: {}", currentUserId);
         approvalStore.revokeApprovalsForUser(currentUserId, identityZoneManager.getCurrentIdentityZoneId());
@@ -159,6 +161,8 @@ public class ApprovalsAdminEndpoints implements InitializingBean {
     @PutMapping("/approvals/{clientId}")
     @ResponseBody
     public List<Approval> updateClientApprovals(@PathVariable String clientId, @RequestBody Approval[] approvals) {
+        Assert.notNull(approvals, "Approvals must not be null");
+        Assert.noNullElements(approvals, "Approval entries must not be null");
         clientDetailsService.loadClientByClientId(clientId, identityZoneManager.getCurrentIdentityZoneId());
         String currentUserId = getCurrentUserId();
         logger.debug("Updating approvals for user: {}", currentUserId);

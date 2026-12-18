@@ -441,10 +441,30 @@ class UaaStringUtilsTest {
         assertThat(UaaStringUtils.getStringsFromAuthorities(authorities)).hasSameElementsAs(Set.of("uaa.user"));
     }
 
-    @Test
-    void getCleanedUserControlString() {
-        assertThat(UaaStringUtils.getCleanedUserControlString(null)).isNull();
-        assertThat(UaaStringUtils.getCleanedUserControlString("test\rtest")).isEqualTo("test_test");
+    @ParameterizedTest
+    @NullAndEmptySource
+    void getCleanedUserControlString_returnsNullForNullOrEmptyInput(String input) {
+        assertThat(UaaStringUtils.getCleanedUserControlString(input)).isNull();
+        assertThat(UaaStringUtils.getCleanedUserControlString(input, "")).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(chars = {
+            '\0', '\b', '\t', '\n', '\u000B', '\f', '\r', '\u001B', '\u007F', '\u0085', '\u009B', '\u2028', '\u2029', '\u202E'
+    })
+    void getCleanedUserControlString_replacesControlCharactersAndSeparators(char character) {
+        String input = "before" + character + "after";
+
+        assertThat(UaaStringUtils.getCleanedUserControlString(input)).isEqualTo("before_after");
+        assertThat(UaaStringUtils.getCleanedUserControlString(input, "-")).isEqualTo("before-after");
+        assertThat(UaaStringUtils.getCleanedUserControlString(input, "")).isEqualTo("beforeafter");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text with spaces", "/Users/Jörg", "/Users/用户", "/Users/😀", "/Users/%E2%80%A8"})
+    void getCleanedUserControlString_preservesPrintableCharacters(String input) {
+        assertThat(UaaStringUtils.getCleanedUserControlString(input)).isEqualTo(input);
+        assertThat(UaaStringUtils.getCleanedUserControlString(input, "")).isEqualTo(input);
     }
 
     @Test
