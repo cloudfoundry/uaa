@@ -10,6 +10,24 @@ There are two types of tests:
 - Integration tests, which launch the UAA application and run web-based tests the running app. Those can be run with
   `./gradlew integrationTest`
 
+### Password endpoint security over HTTP
+
+`PasswordResetEndpointIntegrationTests` exercises `/password_resets` and `/password_change` through the running
+servlet container, including trailing slashes. It covers HTTP header parsing (legacy, duplicate, empty, and invalid
+bearer headers), query/form `access_token` parsing, double-submit CSRF tokens, and authenticated login-session cookies.
+It also verifies CORS preflights and actual cross-origin requests under the default `scripts/boot/` CORS policy,
+including simple POST requests that browsers can send without a preflight.
+
+```bash
+./gradlew :cloudfoundry-identity-uaa:integrationTest \
+  --tests 'org.cloudfoundry.identity.uaa.integration.PasswordResetEndpointIntegrationTests' --no-daemon
+```
+
+These HTTP-level checks complement the MockMvc security tests. Deployment verification should exercise the same
+requests through the deployed proxy and its configured CORS policy, especially duplicate or combined Authorization
+headers and the HTTPS `__Host-X-Uaa-Csrf` cookie. The security boundary is explicit bearer-token validation, not
+an assumption that CORS blocks every cross-origin request.
+
 ### Isolated regex regression tests
 
 `TlsClientAuthenticationTest.zeroWidthRepetitionCannotKeepATokenWorkerBusy` runs claim extraction in a separate JVM
@@ -46,6 +64,22 @@ also checks rotation after an earlier repeatable-read snapshot.
 The bootstrap tests verify `replaceClientSecrets` for configured pairs, including null entries, and reject a
 regression to separate update/add calls. Database-backed bootstrap tests verify retained identifiers and the
 persisted hashes after replacement and reordering.
+
+### SAML dependency upgrades
+
+UAA aligns all OpenSAML modules to the `opensaml` version in `gradle/libs.versions.toml`, including Spring Security's
+transitive dependencies. OpenSAML 5.3.0 retains the constructor used by the Spring Security 7.1.3 binaries, so that
+upgrade does not require Spring Security to declare the same OpenSAML version. UAA's copied authentication provider
+uses the new list-based constructor explicitly to avoid ambiguous `null` arguments when compiling against 5.3.0.
+
+After an OpenSAML upgrade, exercise assertion validation, signatures, decryption, metadata, and logout alongside
+the Spring Security integration:
+
+```bash
+./gradlew :cloudfoundry-identity-server:test \
+  --tests 'org.cloudfoundry.identity.uaa.provider.saml.*' --tests '*Saml*' \
+  :cloudfoundry-identity-uaa:test --tests '*Saml*' --no-daemon
+```
 
 ## Helper scripts
 

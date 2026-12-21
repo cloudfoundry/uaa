@@ -13,6 +13,7 @@
  */
 package org.cloudfoundry.identity.uaa.provider;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.cloudfoundry.identity.uaa.alias.EntityAliasFailedException;
 import org.cloudfoundry.identity.uaa.audit.event.EntityDeletedEvent;
 import org.cloudfoundry.identity.uaa.authentication.manager.DynamicLdapAuthenticationManager;
@@ -299,17 +300,41 @@ public class IdentityProviderEndpoints implements ApplicationEventPublisherAware
         return new ResponseEntity<>(body, OK);
     }
 
+    public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(String activeOnly, boolean rawConfig, String originKey) {
+        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, null, null, false);
+    }
+
     @GetMapping({"/", ""})
     public ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
             @RequestParam(value = "active_only", required = false) String activeOnly,
             @RequestParam(required = false, defaultValue = "false") boolean rawConfig,
-            @RequestParam(required = false, defaultValue = "") String originKey) {
+            @RequestParam(required = false, defaultValue = "") String originKey,
+            @RequestParam(required = false) Integer startIndex,
+            @RequestParam(required = false) Integer count,
+            HttpServletRequest request) {
+        var parameters = request.getParameterMap();
+        boolean paged = parameters.containsKey("startIndex") || parameters.containsKey("count");
+        return retrieveIdentityProviders(activeOnly, rawConfig, originKey, startIndex, count, paged);
+    }
+
+    private ResponseEntity<List<IdentityProvider>> retrieveIdentityProviders(
+            String activeOnly, boolean rawConfig, String originKey, Integer startIndex, Integer count, boolean paged) {
+        int first = startIndex == null ? 1 : startIndex;
+        int size = count == null ? 100 : count;
+        boolean byOrigin = UaaStringUtils.isNotEmpty(originKey);
+        if (paged && (byOrigin || first < 1 || size < 1 || size > 500)) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        String zoneId = identityZoneManager.getCurrentIdentityZoneId();
         boolean retrieveActiveOnly = Boolean.parseBoolean(activeOnly);
         List<IdentityProvider> identityProviderList;
-        if (UaaStringUtils.isNotEmpty(originKey)) {
-            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, identityZoneManager.getCurrentIdentityZoneId()));
+        if (byOrigin) {
+            identityProviderList = List.of(identityProviderProvisioning.retrieveByOrigin(originKey, zoneId));
+        } else if (paged) {
+            identityProviderList = identityProviderProvisioning.retrievePage(retrieveActiveOnly, zoneId, first - 1, size);
         } else {
-            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, identityZoneManager.getCurrentIdentityZoneId());
+            identityProviderList = identityProviderProvisioning.retrieveAll(retrieveActiveOnly, zoneId);
         }
         for (IdentityProvider<?> idp : identityProviderList) {
             idp.setSerializeConfigRaw(rawConfig);
