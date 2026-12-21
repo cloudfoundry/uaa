@@ -38,16 +38,17 @@ setup from being mistaken for a regex hang while preserving the bounded check an
 
 ### Client-secret metadata database validation
 
-Run the focused migration, bootstrap, and persistence tests on each supported database:
+Run the focused migration, bootstrap, persistence, and HTTP batch tests on each supported database:
 
 ```bash
-docker compose --file scripts/docker-compose.yml up -d --wait postgresql mysql
+TZ=UTC docker compose --file scripts/docker-compose.yml up -d --wait postgresql mysql
 for database in hsqldb postgresql mysql; do
   ./gradlew "-Dspring.profiles.active=${database}" :cloudfoundry-identity-server:test --no-daemon \
     --tests '*ClientAdminBootstrapMultipleSecretsTest' \
     --tests '*ClientAdminBootstrapMultipleSecretsUpdateTests' \
     --tests '*ClientSecretMetadataMigrationTests' \
-    --tests '*MultitenantJdbcClientDetailsServiceTests' || exit 1
+    --tests '*MultitenantJdbcClientDetailsServiceTests' \
+    :cloudfoundry-identity-uaa:test --tests '*ClientSecretMetadataMockMvcTests' || exit 1
 done
 ```
 

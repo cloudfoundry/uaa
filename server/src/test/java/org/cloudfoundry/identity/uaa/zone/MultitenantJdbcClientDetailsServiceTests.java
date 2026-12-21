@@ -60,6 +60,7 @@ import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -822,6 +823,87 @@ class MultitenantJdbcClientDetailsServiceTests {
             assertThat(metadata()).isEqualTo(before);
         }
 
+        @ParameterizedTest
+        @CsvSource({
+                "ADD,false,1234", "ADD,false,",
+                "REPLACE,false,1234", "REPLACE,false,",
+                "REPLACE,true,1234", "REPLACE,true,"
+        })
+        void duplicateSecretsInheritActivationHistory(String operation, boolean existingPair, Long activatedAt) {
+            setActivationTimes(activatedAt);
+            ClientSecretMetadata original = metadata().getFirst();
+            if (existingPair) {
+                service.addClientSecret(clientId, "second-secret", currentZoneId);
+            }
+
+            if ("ADD".equals(operation)) {
+                service.addClientSecret(clientId, "first-secret", currentZoneId);
+            } else {
+                service.replaceClientSecrets(clientId, List.of("first-secret", "first-secret"), currentZoneId);
+            }
+
+            List<ClientSecretMetadata> both = metadata();
+            assertThat(both).hasSize(2).startsWith(original)
+                    .allSatisfy(value -> assertThat(value.activatedAt()).isEqualTo(activatedAt));
+            assertThat(both.get(1).id()).isNotEqualTo(original.id());
+            service.deleteClientSecret(clientId, currentZoneId);
+            assertThat(metadata()).containsExactly(both.get(1));
+            assertThat(passwordEncoder.matches("first-secret", service.loadClientByClientId(clientId, currentZoneId).getClientSecret())).isTrue();
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+                "100,200,100,true", "200,100,100,true", ",200,,true", "200,,,true",
+                "100,200,100,false", "200,100,100,false", ",200,,false", "200,,,false"
+        })
+        void replacementInheritsOldestOrUnknownAgeAcrossAllMatches(Long firstAge, Long secondAge, Long expectedAge, boolean pair) {
+            service.addClientSecret(clientId, "first-secret", currentZoneId);
+            setActivationTimes(firstAge, secondAge);
+            List<ClientSecretMetadata> before = metadata();
+
+            service.replaceClientSecrets(clientId, pair ? List.of("first-secret", "first-secret") : List.of("first-secret"), currentZoneId);
+
+            List<ClientSecretMetadata> after = metadata();
+            assertThat(after).extracting(ClientSecretMetadata::id)
+                    .containsExactlyElementsOf(before.subList(0, pair ? 2 : 1).stream().map(ClientSecretMetadata::id).toList());
+            assertThat(after).allSatisfy(value -> assertThat(value.activatedAt()).isEqualTo(expectedAge));
+            if (pair) {
+                service.deleteClientSecret(clientId, currentZoneId);
+                assertThat(metadata()).containsExactly(after.get(1));
+            }
+        }
+
+        @Test
+        void newDuplicatePairHasOneActivationTimeAndDistinctIdentifiers() {
+            service.replaceClientSecrets(clientId, List.of("new-secret", "new-secret"), currentZoneId);
+
+            List<ClientSecretMetadata> both = metadata();
+            assertThat(both).hasSize(2);
+            assertThat(both.getFirst().activatedAt()).isNotNull().isEqualTo(both.get(1).activatedAt());
+            assertThat(both.getFirst().id()).isNotEqualTo(both.get(1).id());
+            service.replaceClientSecrets(clientId, List.of("new-secret", "new-secret"), currentZoneId);
+            assertThat(metadata()).isEqualTo(both);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void duplicateHistoryIsRecomputedAfterAConcurrentSecretChange(boolean replacePair) {
+            String replacement = passwordEncoder.encode("concurrent-secret");
+            beforeFirstSecretWrite(() -> jdbcTemplate.update(
+                    "update oauth_client_details set client_secret = ? where client_id = ? and identity_zone_id = ?",
+                    replacement, clientId, currentZoneId));
+
+            if (replacePair) {
+                service.replaceClientSecrets(clientId, List.of("concurrent-secret", "concurrent-secret"), currentZoneId);
+            } else {
+                service.addClientSecret(clientId, "concurrent-secret", currentZoneId);
+            }
+
+            assertThat(metadata()).hasSize(2).allSatisfy(value -> assertThat(value.activatedAt()).isNull());
+            service.deleteClientSecret(clientId, currentZoneId);
+            assertThat(metadata()).singleElement().satisfies(value -> assertThat(value.activatedAt()).isNull());
+        }
+
         @Test
         void replacingWithTooManySecretsLeavesTheExistingStateIntact() {
             List<ClientSecretMetadata> before = metadata();
@@ -975,6 +1057,17 @@ class MultitenantJdbcClientDetailsServiceTests {
 
         private List<ClientSecretMetadata> metadata() {
             return service.getClientSecretMetadata(clientId, currentZoneId);
+        }
+
+        private void setActivationTimes(Long... activatedAt) {
+            List<ClientSecretMetadata> before = metadata();
+            String[] hashes = service.loadClientByClientId(clientId, currentZoneId).getClientSecret().split(" ");
+            List<Map<String, Object>> stored = IntStream.range(0, activatedAt.length)
+                    .mapToObj(i -> Map.<String, Object>of("encodedSecret", hashes[i],
+                            "metadata", new ClientSecretMetadata(before.get(i).id(), activatedAt[i])))
+                    .toList();
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = ? where client_id = ? and identity_zone_id = ?",
+                    JsonUtils.writeValueAsString(stored), clientId, currentZoneId);
         }
 
         private void beforeFirstSecretWrite(Runnable change) {

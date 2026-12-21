@@ -57,7 +57,8 @@ A client with no secret returns `[]`. The array length gives the active secret c
 
 Metadata follows the existing `PUT /oauth/clients/{client_id}/secret` rotation operations:
 
-* `ADD` retains the existing entry and appends a new one with a new identifier and activation time.
+* `ADD` retains the existing entry and appends a new one with a new identifier. A different secret gets a new activation
+  time; a duplicate inherits the existing activation time, including `null` when the age is unknown.
 * `DELETE` removes the first entry and keeps the second entry's identifier and activation time.
 * `UPDATE` replaces the active secrets with one new entry. If the supplied secret is already active, its existing
   identifier and activation time are retained.
@@ -65,6 +66,9 @@ Metadata follows the existing `PUT /oauth/clients/{client_id}/secret` rotation o
 The same tracking applies to client creation (including `secondary_client_secret`), bootstrap, and batch secret changes.
 Bootstrap replacements of a configured secret pair are atomic; either retained secret keeps its identifier and age,
 including when the pair is reordered.
+Duplicate values keep distinct identifiers but share the earliest activation time among matching active secrets.
+If any matching active secret has an unknown age, the shared activation time remains `null`. This also applies when
+replacing a single secret with a duplicate pair, so deleting the original entry cannot make the credential appear younger.
 Unrelated client updates do not change secret metadata. Metadata cannot be supplied or overwritten through the API;
 identifiers are neither authentication credentials nor delete selectors. Client `lastModified` describes client
 configuration changes, not credential age; use `activated_at` to decide when to rotate.

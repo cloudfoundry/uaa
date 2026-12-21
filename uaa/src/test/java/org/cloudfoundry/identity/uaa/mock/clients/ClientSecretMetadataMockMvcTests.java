@@ -90,20 +90,46 @@ class ClientSecretMetadataMockMvcTests {
                 assertThat(value).containsOnlyKeys("id", "activated_at").containsEntry("activated_at", null));
     }
 
-    @Test
-    void batchSecretChangesUpdateMetadataAndRollBackTogether() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateAdditionAndDeletionPreserveCredentialAge(boolean legacy) throws Exception {
+        changeSecret("DELETE", "unused");
+        if (legacy) {
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ? and identity_zone_id = 'uaa'", clientId);
+        }
+        Map<String, Object> original = readMetadata().getFirst();
+
+        changeSecret("ADD", "second-secret");
+
+        List<Map<String, Object>> both = readMetadata();
+        assertThat(both).hasSize(2).startsWith(original)
+                .allSatisfy(value -> assertThat(value.get("activated_at")).isEqualTo(original.get("activated_at")));
+        assertThat(both.get(1).get("id")).isNotEqualTo(original.get("id"));
+        changeSecret("DELETE", "unused");
+        assertThat(readMetadata()).containsExactly(both.get(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void batchSecretChangesUpdateMetadataAndRollBackTogether(boolean legacy) throws Exception {
         List<Map<String, Object>> before = readMetadata();
+        if (legacy) {
+            jdbcTemplate.update("update oauth_client_details set client_secret_metadata = null where client_id = ? and identity_zone_id = 'uaa'", clientId);
+        }
+        Map<String, Object> storedBefore = storedSecretState();
         Map<String, Object> change = Map.of("clientId", clientId, "secret", "replacement-secret");
         mockMvc.perform(post("/oauth/clients/tx/secret").header("Authorization", "Bearer " + adminToken)
                         .contentType(APPLICATION_JSON).content(JsonUtils.writeValueAsString(List.of(
                                 change, Map.of("clientId", UUID.randomUUID().toString(), "secret", "other-secret")))))
                 .andExpect(status().isNotFound());
-        assertThat(readMetadata()).isEqualTo(before);
+        // Inspect storage before a metadata GET could initialize the legacy row and hide a partial write.
+        assertThat(storedSecretState()).isEqualTo(storedBefore);
 
         mockMvc.perform(post("/oauth/clients/tx/secret").header("Authorization", "Bearer " + adminToken)
                         .contentType(APPLICATION_JSON).content(JsonUtils.writeValueAsString(List.of(change))))
                 .andExpect(status().isOk());
         assertThat(readMetadata()).hasSize(1).doesNotContainAnyElementsOf(before);
+        assertThat(storedSecretState()).containsEntry("secret_version", ((Number) storedBefore.get("secret_version")).longValue() + 1);
     }
 
     @ParameterizedTest
@@ -166,6 +192,12 @@ class ClientSecretMetadataMockMvcTests {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertThat(body).doesNotContain("first-secret", "second-secret", "encodedSecret", "$2a$", "$2b$");
         return JsonUtils.readValue(body, new TypeReference<>() { });
+    }
+
+    private Map<String, Object> storedSecretState() {
+        return jdbcTemplate.queryForMap("""
+                select client_secret, client_secret_metadata, secret_version from oauth_client_details
+                where client_id = ? and identity_zone_id = 'uaa'""", clientId);
     }
 
     private void changeSecret(String mode, String secret) throws Exception {

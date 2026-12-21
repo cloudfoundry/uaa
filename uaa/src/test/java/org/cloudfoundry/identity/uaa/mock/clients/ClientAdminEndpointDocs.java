@@ -285,7 +285,7 @@ class ClientAdminEndpointDocs extends AdminClientCreator {
                                 IDENTITY_ZONE_ID_HEADER, IDENTITY_ZONE_SUBDOMAIN_HEADER),
                         responseFields(
                                 fieldWithPath("[].id").type(STRING).description("Opaque, read-only identifier of an active secret. Stable while the secret remains active; not usable for authentication or as a delete selector."),
-                                fieldWithPath("[].activated_at").type(NUMBER).description("Activation time in Unix epoch milliseconds. Explicitly null for an existing secret whose activation time is unknown. Preserved across unrelated client updates and while the secret is retained during rotation."))));
+                                fieldWithPath("[].activated_at").type(NUMBER).description("Activation time in Unix epoch milliseconds. Explicitly null for an existing secret whose activation time is unknown. Preserved across unrelated client updates and while the secret is retained during rotation. Duplicate values inherit the earliest activation time of matching active secrets, or null if any matching secret has an unknown age, including during additions and pair replacements."))));
     }
 
     @Test

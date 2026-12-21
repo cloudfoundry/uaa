@@ -2812,6 +2812,9 @@ _Response Fields_
 
 Secret creation, addition, replacement and deletion also maintain the read-only secret metadata.
 Retained secrets keep their identifiers and activation times. Reapplying an active secret preserves its metadata.
+Duplicate values have distinct identifiers but inherit the earliest activation time of matching active secrets,
+or null if any matching secret's age is unknown. This applies to additions and pair replacements, so deleting the
+original entry does not reset the credential's age.
 Concurrent changes are retried against the current secret state; persistent conflicts return 409 without a partial write.
 
 <%= render('ClientAdminEndpointDocs/changeClientSecret/curl-request.md') %>

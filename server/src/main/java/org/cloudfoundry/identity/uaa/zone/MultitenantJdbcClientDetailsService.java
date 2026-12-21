@@ -243,18 +243,40 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
         updateClientSecrets(clientId, zoneId, existing -> {
             List<StoredClientSecret> remaining = new ArrayList<>(existing);
             List<StoredClientSecret> result = new ArrayList<>();
+            long now = System.currentTimeMillis();
             for (int i = 0; i < secrets.size(); i++) {
-                String secret = secrets.get(i);
-                // Match each old entry at most once, including when both active secrets have the same value.
-                StoredClientSecret retained = remaining.stream()
-                        .filter(value -> matchesActiveSecret(secret, value.encodedSecret()))
+                List<StoredClientSecret> matching = matchingActiveSecrets(secrets.get(i), existing);
+                // Retain each ID at most once, but share the history of all entries matching the secret value.
+                StoredClientSecret retained = matching.stream()
+                        .filter(remaining::contains)
                         .findFirst().orElse(null);
-                result.add(retained == null ? newStoredSecret(encoded.get(i), System.currentTimeMillis()) :
-                        new StoredClientSecret(encoded.get(i), retained.metadata()));
+                Long activatedAt = earliestActivationTime(matching, now);
+                result.add(retained == null ? newStoredSecret(encoded.get(i), activatedAt) :
+                        new StoredClientSecret(encoded.get(i), new ClientSecretMetadata(retained.metadata().id(), activatedAt)));
                 remaining.remove(retained);
             }
             return result;
         });
+    }
+
+    private List<StoredClientSecret> matchingActiveSecrets(String secret, List<StoredClientSecret> existing) {
+        return existing.stream().filter(value -> matchesActiveSecret(secret, value.encodedSecret())).toList();
+    }
+
+    private static Long earliestActivationTime(List<StoredClientSecret> matching, long now) {
+        if (matching.isEmpty()) {
+            return now;
+        }
+        long earliest = Long.MAX_VALUE;
+        for (StoredClientSecret secret : matching) {
+            Long activatedAt = secret.metadata().activatedAt();
+            if (activatedAt == null) {
+                // An unknown age must not become known just because the same value is submitted again.
+                return null;
+            }
+            earliest = Math.min(earliest, activatedAt);
+        }
+        return earliest;
     }
 
     private boolean matchesActiveSecret(String secret, String encoded) {
@@ -451,7 +473,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
                 throw new InvalidClientDetailsException("client already has two secrets.");
             }
             List<StoredClientSecret> result = new ArrayList<>(existing);
-            result.add(newStoredSecret(encodedNewSecret, System.currentTimeMillis()));
+            result.add(newStoredSecret(encodedNewSecret,
+                    earliestActivationTime(matchingActiveSecrets(newSecret, existing), System.currentTimeMillis())));
             return result;
         });
     }
