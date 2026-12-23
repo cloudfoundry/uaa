@@ -97,6 +97,7 @@ dependencies {
     testImplementation(libs.springSecurityConfig)
     testImplementation(libs.springSecurityLdap)
     testImplementation(libs.springSecurityTest)
+    testImplementation(libs.springSecuritySamlServiceProvider)
     testImplementation(libs.springBootStarterMail)
     testImplementation(libs.passay)
     testImplementation(libs.mockitoJunit5)
