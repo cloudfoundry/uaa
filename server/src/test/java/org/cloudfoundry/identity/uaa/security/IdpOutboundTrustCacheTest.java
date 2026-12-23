@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.client.RestTemplate;
 
 import javax.net.ssl.SSLContext;
@@ -91,6 +92,60 @@ class IdpOutboundTrustCacheTest {
         @Test
         void skipSslValidationTrue_returnsTrustingFallback_evenWithCaCertificatesSet() {
             assertThat(resolveRestTemplate(List.of(testCaCertificatePem), true)).isSameAs(trustingFallback);
+        }
+    }
+
+    @Nested
+    class ResolveSafeRestTemplate {
+
+        private RestTemplate resolveSafe(List<String> certificates, boolean skipSslValidation) {
+            return cache.resolveSafeRestTemplate(IDENTITY_KEY, certificates, skipSslValidation,
+                    1000, 1000, restTemplateConfig, nonTrustingFallback);
+        }
+
+        @Test
+        void customTrust_neverSharesUnrestrictedTransport() {
+            RestTemplate unrestricted = resolveRestTemplate(List.of(testCaCertificatePem), false);
+            RestTemplate safe = resolveSafe(List.of(testCaCertificatePem), false);
+
+            assertThat(safe).isNotSameAs(unrestricted);
+            assertThat(resolveSafe(List.of(testCaCertificatePem), false)).isSameAs(safe);
+            assertThat(resolveRestTemplate(List.of(testCaCertificatePem), false)).isSameAs(unrestricted);
+        }
+
+        @Test
+        void changedCertificates_replaceSafeTransport() {
+            RestTemplate first = resolveSafe(List.of(testCaCertificatePem), false);
+
+            assertThat(resolveSafe(List.of(otherTestCaCertificatePem), false)).isNotSameAs(first);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void loopbackPolicy_neverSharesTransport(boolean skipSslValidation) {
+            List<String> certificates = List.of(testCaCertificatePem);
+            restTemplateConfig.allowLoopback = true;
+            RestTemplate development = resolveSafe(certificates, skipSslValidation);
+            restTemplateConfig.allowLoopback = false;
+            RestTemplate production = resolveSafe(certificates, skipSslValidation);
+
+            assertThat(production).isNotSameAs(development);
+            assertThatThrownBy(() -> production.getForObject("http://127.0.0.1/jwks", String.class))
+                    .hasRootCauseInstanceOf(java.net.UnknownHostException.class);
+        }
+
+        @Test
+        void skipSslValidation_ignoresCertificatesButNeverUsesUnrestrictedFallback() {
+            RestTemplate safe = resolveSafe(List.of("not a certificate"), true);
+
+            assertThat(safe).isNotSameAs(trustingFallback).isNotSameAs(nonTrustingFallback);
+            assertThat(resolveSafe(List.of(testCaCertificatePem), true)).isSameAs(safe);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        void noCustomTrust_returnsSafeFallback(List<String> certificates) {
+            assertThat(resolveSafe(certificates, false)).isSameAs(nonTrustingFallback);
         }
     }
 

@@ -28,6 +28,54 @@ requests through the deployed proxy and its configured CORS policy, especially d
 headers and the HTTPS `__Host-X-Uaa-Csrf` cookie. The security boundary is explicit bearer-token validation, not
 an assumption that CORS blocks every cross-origin request.
 
+### Local OIDC discovery and JWKS fixtures
+
+OIDC discovery and client/IdP JWKS fetches block loopback addresses by default. The development/integration-server
+configuration in `scripts/boot/uaa.yml` explicitly sets `rest.template.allowLoopback: true`, allowing local endpoints
+used by OIDC login, JWT bearer grants, and private-key JWT client authentication. Both the embedded Boot and standalone
+Tomcat integration runners load this configuration, as does `./gradlew run`.
+
+For an external integration server using a different configuration directory, set this property in that server's
+`uaa.yml` and restart it:
+
+```yaml
+rest:
+  template:
+    allowLoopback: true
+```
+
+Keep the default `false` in production. The opt-in permits only resolved loopback addresses, including local zone aliases;
+other private networks and metadata addresses remain blocked. Redirects remain disabled and TLS validation is independent.
+See the [configuration reference](UAA-Configuration-Reference.md#resttemplateallowloopback).
+
+### OIDC outbound HTTP transport regressions
+
+The following suites exercise the production Apache HttpClient request factories against local HTTP/HTTPS servers:
+
+```bash
+./gradlew :cloudfoundry-identity-server:test --no-daemon \
+  --tests '*OidcMetadataFetcherSsrfTest*' \
+  --tests '*UaaHttpRequestUtilsTest*' \
+  --tests '*PrivateNetworkBlockingDnsResolverTest*' \
+  --tests '*StaleUrlCacheTests*' \
+  --tests '*IdpOutboundTrustCacheTest*'
+```
+
+They cover blocked DNS answers and IP literals, configured HTTP/HTTPS proxies, redirects during JWKS background
+refresh, TLS chain and hostname validation, and discovery cache isolation between unrestricted and guarded transports.
+Pooling tests run with keep-alive disabled and enabled, verify actual connection reuse, then change a controlled DNS
+answer from an allowed loopback fixture to a metadata address and require the next connection to reject it.
+HTTPS discovery also verifies that enabling TLS validation cannot reuse content or connections from a skip-validation
+fetch. These tests use the build's managed HttpClient version and the selected JDK; rerun them when either changes.
+
+Direct `OidcMetadataFetcher` construction requires a guarded `RestTemplate`, an `IdpOutboundTrustCache`, and the same
+`RestTemplateConfig` used to build that template. There are no implicit-default constructor overloads: loopback access
+and timeouts must be consistent for default trust, custom CAs, and skip-validation fetches.
+
+OAuth authentication fixtures bind discovery/JWKS mock expectations to the guarded template, with their own mock server.
+`MockRestServiceServer` replaces the request factory, so these mocks check request routing and responses;
+DNS, proxy, redirect, and TLS enforcement are exercised by the real-socket suites above.
+
 ### Isolated regex regression tests
 
 `TlsClientAuthenticationTest.zeroWidthRepetitionCannotKeepATokenWorkerBusy` runs claim extraction in a separate JVM

@@ -59,10 +59,7 @@ public class FixedHttpMetaDataProvider {
                 connectTimeout, readTimeout, restTemplateConfig, trustingRestTemplate, nonTrustingRestTemplate);
         boolean hasCustomTrust = !isSkipSSLValidation && caCertificates != null && !caCertificates.isEmpty();
         if (hasCustomTrust) {
-            // A per-IdP merged-trust RestTemplate can't safely share cache's entries with other
-            // IdPs/zones that happen to point at the same metadata URL but a different trust config --
-            // cache keys purely on the URL, not on which RestTemplate fetched it -- so bypass it
-            // entirely whenever caCertificates is in play (same fix applied to OIDC discovery).
+            // Keep custom-CA metadata uncached so each fetch validates against the current trust configuration.
             return restTemplate.getForObject(metadataURL, byte[].class);
         }
         return cache.getUrlContent(metadataURL, restTemplate);
