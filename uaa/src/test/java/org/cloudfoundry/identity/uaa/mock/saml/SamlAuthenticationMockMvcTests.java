@@ -18,23 +18,36 @@ import org.cloudfoundry.identity.uaa.provider.SamlIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.scim.ScimUser;
 import org.cloudfoundry.identity.uaa.scim.jdbc.JdbcScimUserProvisioning;
 import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator;
+import org.cloudfoundry.identity.uaa.util.SessionUtils;
+import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.util.UaaUrlUtils;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
+import org.cloudfoundry.identity.uaa.zone.IdentityZoneProvisioning;
 import org.cloudfoundry.identity.uaa.zone.MultitenancyFixture;
+import org.cloudfoundry.identity.uaa.zone.ZoneContextPathSessionRequestWrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.opensaml.saml.saml2.core.Response;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.security.saml2.provider.service.authentication.Saml2RedirectAuthenticationRequest;
+import org.springframework.security.saml2.provider.service.registration.RelyingPartyRegistrationRepository;
+import org.springframework.security.saml2.provider.service.web.HttpSessionSaml2AuthenticationRequestRepository;
+import org.springframework.security.web.savedrequest.SavedRequest;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.context.WebApplicationContext;
 import org.xmlunit.assertj.XmlAssert;
 
@@ -43,6 +56,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static org.apache.logging.log4j.Level.DEBUG;
 import static org.apache.logging.log4j.Level.WARN;
@@ -54,6 +68,7 @@ import static org.cloudfoundry.identity.uaa.provider.saml.Saml2TestUtils.seriali
 import static org.cloudfoundry.identity.uaa.provider.saml.Saml2TestUtils.xmlNamespaces;
 import static org.cloudfoundry.identity.uaa.provider.saml.Saml2Utils.samlDecode;
 import static org.cloudfoundry.identity.uaa.provider.saml.Saml2Utils.samlDecodeAndInflate;
+import static org.cloudfoundry.identity.uaa.web.UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE;
 import static org.opensaml.xmlsec.signature.support.SignatureConstants.ALGO_ID_C14N_EXCL_OMIT_COMMENTS;
 import static org.opensaml.xmlsec.signature.support.SignatureConstants.ALGO_ID_DIGEST_SHA256;
 import static org.opensaml.xmlsec.signature.support.SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256;
@@ -384,6 +399,172 @@ class SamlAuthenticationMockMvcTests {
                     .andDo(print())
                     .andExpect(status().is3xxRedirection())
                     .andExpect(redirectedUrl("/z/%s/".formatted(subdomain)));
+        }
+    }
+
+    @Nested
+    @DefaultTestContext
+    @TestPropertySource(properties = {
+            "login.entityBaseURL=",
+            "logout.redirect.parameter.whitelist[0]=https://system.example.com/**"
+    })
+    class RelayStateRedirectTests {
+        private static final String SYSTEM_REDIRECT = "https://system.example.com/login-success";
+        private static final String TENANT_REDIRECT = "https://tenant.example.com/login-success";
+        private static final String OTHER_ZONE_REDIRECT = "https://other-zone.example.com/login-success";
+        private static final String IDP_ENTITY_ID = "https://some.idp.test/saml2/idp";
+
+        @Autowired
+        private MockMvc mockMvc;
+
+        @Autowired
+        private IdentityZoneProvisioning identityZoneProvisioning;
+
+        @Autowired
+        private RelyingPartyRegistrationRepository relyingPartyRegistrationRepository;
+
+        @ParameterizedTest
+        @CsvSource({
+                "https://system.example.com/login-success, https://system.example.com/login-success",
+                "https://unlisted.example.com/login-success, /uaa/"
+        })
+        void idpInitiatedRelayStateUsesBootstrappedAllowlist(String relayState, String expectedRedirect) throws Exception {
+            assertThat(identityZoneProvisioning.retrieve(IdentityZone.getUaaZoneId())
+                    .getConfig().getLinks().getLogout().getWhitelist()).containsExactly("https://system.example.com/**");
+
+            mockMvc.perform(systemSamlResponse(responseWithAssertions(), new MockHttpSession(), relayState))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl(expectedRedirect));
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+                "https://system.example.com/login-success, https://system.example.com/login-success",
+                "https://unlisted.example.com/login-success, /uaa/"
+        })
+        void storedRelayStateUsesBootstrappedAllowlist(String relayState, String expectedRedirect) throws Exception {
+            MockHttpSession session = new MockHttpSession();
+            Response response = responseToStoredSamlRequest(session, relayState);
+
+            MvcResult result = mockMvc.perform(systemSamlResponse(response, session, "opaque-state"))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl(expectedRedirect))
+                    .andReturn();
+
+            assertThat(result.getRequest().getAttribute(URI_OVERRIDE_ATTRIBUTE))
+                    .isEqualTo(relayState.equals(SYSTEM_REDIRECT) ? relayState : null);
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+                "https://system.example.com/login-success, false",
+                "https://unlisted.example.com/login-success, false",
+                "https://system.example.com/login-success, true",
+                "https://unlisted.example.com/login-success, true"
+        })
+        void savedAuthorizationRequestTakesPrecedence(String relayState, boolean storedRelayState) throws Exception {
+            String clientRedirect = "https://client.example.com/callback";
+            UaaClientDetails client = createClientWithRedirectUri(clientRedirect);
+            MockHttpSession session = new MockHttpSession();
+            startAuthorizationInSession(session, client, clientRedirect);
+            SavedRequest savedRequest = SessionUtils.getSavedRequestSession(MockMvcUtils.getZoneSession(session, "/uaa"));
+            assertThat(savedRequest).isNotNull();
+            assertThat(savedRequest.getRedirectUrl()).contains("/uaa/oauth/authorize?");
+
+            Response response = storedRelayState
+                    ? responseToStoredSamlRequest(session, relayState)
+                    : responseWithAssertions();
+
+            MvcResult result = mockMvc.perform(systemSamlResponse(response, session,
+                            storedRelayState ? "opaque-state" : relayState))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl(savedRequest.getRedirectUrl()))
+                    .andReturn();
+
+            assertThat(result.getRequest().getAttribute(URI_OVERRIDE_ATTRIBUTE))
+                    .isEqualTo(storedRelayState && relayState.equals(SYSTEM_REDIRECT) ? relayState : null);
+        }
+
+        @ParameterizedTest
+        @MethodSource("tenantRelayStates")
+        void subdomainRelayStateUsesPersistedZoneAllowlist(List<String> whitelist, String relayState, boolean allowed) throws Exception {
+            assertTenantRelayState(ZoneResolutionMode.SUBDOMAIN, whitelist, relayState, allowed);
+        }
+
+        @ParameterizedTest
+        @MethodSource("tenantRelayStates")
+        @EnabledIfZonePathsEnabled
+        void zonePathRelayStateUsesPersistedZoneAllowlist(List<String> whitelist, String relayState, boolean allowed) throws Exception {
+            assertTenantRelayState(ZoneResolutionMode.ZONE_PATH, whitelist, relayState, allowed);
+        }
+
+        private static Stream<Arguments> tenantRelayStates() {
+            List<String> tenantWhitelist = List.of("https://tenant.example.com/**");
+            return Stream.of(
+                    Arguments.of(tenantWhitelist, TENANT_REDIRECT, true),
+                    Arguments.of(tenantWhitelist, SYSTEM_REDIRECT, false),
+                    Arguments.of(tenantWhitelist, OTHER_ZONE_REDIRECT, false),
+                    Arguments.of(List.of(), TENANT_REDIRECT, false),
+                    Arguments.of(null, TENANT_REDIRECT, false)
+            );
+        }
+
+        private void assertTenantRelayState(ZoneResolutionMode mode, List<String> whitelist, String relayState, boolean allowed) throws Exception {
+            spZone.getConfig().getLinks().getLogout().setWhitelist(whitelist);
+            identityZoneProvisioning.update(spZone);
+            idpZone.getConfig().getLinks().getLogout().setWhitelist(List.of(OTHER_ZONE_REDIRECT));
+            identityZoneProvisioning.update(idpZone);
+            createMockSamlIdpInSpZone("classpath:test-saml-idp-metadata-redirect-binding.xml", "testsaml-redirect-binding", IDP_ENTITY_ID);
+
+            String subdomain = spZone.getSubdomain();
+            String acsPath = "/saml/SSO/alias/" + subdomain + ".integration-saml-entity-id";
+            String contextPath = mode == ZoneResolutionMode.SUBDOMAIN ? "/uaa" : "/z/" + subdomain;
+            String host = mode == ZoneResolutionMode.SUBDOMAIN ? subdomain + ".localhost:8080" : "localhost:8080";
+            MockHttpServletRequestBuilder request = mode == ZoneResolutionMode.SUBDOMAIN
+                    ? post(contextPath + acsPath).contextPath(contextPath)
+                    : mode.createRequestBuilder(subdomain, HttpMethod.POST, acsPath);
+            Response response = responseWithAssertionsForDestination("http://" + host + contextPath + acsPath, IDP_ENTITY_ID);
+
+            mockMvc.perform(request.header(HOST, host)
+                            .param(SAML_RESPONSE, serializedResponse(response))
+                            .param(RELAY_STATE, relayState))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(redirectedUrl(allowed ? relayState : contextPath + "/"));
+        }
+
+        private MockHttpServletRequestBuilder systemSamlResponse(Response response, MockHttpSession session, String relayState) {
+            return post("/uaa/saml/SSO/alias/integration-saml-entity-id")
+                    .contextPath("/uaa")
+                    .header(HOST, "localhost:8080")
+                    .session(session)
+                    .param(SAML_RESPONSE, serializedResponse(response))
+                    .param(RELAY_STATE, relayState);
+        }
+
+        private Response responseToStoredSamlRequest(MockHttpSession session, String relayState) throws Exception {
+            MvcResult result = mockMvc.perform(get("/uaa/saml2/authenticate/testsaml-redirect-binding")
+                            .contextPath("/uaa")
+                            .header(HOST, "localhost:8080")
+                            .session(session))
+                    .andExpect(status().is3xxRedirection())
+                    .andReturn();
+            var request = new ZoneContextPathSessionRequestWrapper(result.getRequest(), new TimeServiceImpl());
+            var repository = new HttpSessionSaml2AuthenticationRequestRepository();
+            var authenticationRequest = repository.loadAuthenticationRequest(request);
+            assertThat(authenticationRequest).isNotNull();
+
+            // Model an in-flight authentication request whose RelayState is a redirect URL.
+            var registration = relyingPartyRegistrationRepository.findByRegistrationId(authenticationRequest.getRelyingPartyRegistrationId());
+            assertThat(registration).isNotNull();
+            var storedRequest = Saml2RedirectAuthenticationRequest.withRelyingPartyRegistration(registration)
+                    .samlRequest(authenticationRequest.getSamlRequest())
+                    .id(authenticationRequest.getId())
+                    .relayState(relayState)
+                    .build();
+            repository.saveAuthenticationRequest(storedRequest, request, result.getResponse());
+            Response response = responseWithAssertions(registration.getAssertingPartyMetadata().getEntityId());
+            response.setInResponseTo(storedRequest.getId());
+            return response;
         }
     }
 
