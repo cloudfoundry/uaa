@@ -84,6 +84,36 @@ the probe's time limits. The probe has up to 30 seconds to load the certificate 
 after it signals readiness, claim extraction must finish within eight seconds. This keeps slow JVM or cryptographic
 setup from being mistaken for a regex hang while preserving the bounded check and verifying that benign claims survive.
 
+### Client-secret metadata database validation
+
+Run the focused migration, bootstrap, persistence, and HTTP batch tests on each supported database:
+
+```bash
+TZ=UTC docker compose --file scripts/docker-compose.yml up -d --wait postgresql mysql
+for database in hsqldb postgresql mysql; do
+  ./gradlew "-Dspring.profiles.active=${database}" :cloudfoundry-identity-server:test --no-daemon \
+    --tests '*ClientAdminBootstrapMultipleSecretsTest' \
+    --tests '*ClientAdminBootstrapMultipleSecretsUpdateTests' \
+    --tests '*ClientSecretMetadataMigrationTests' \
+    --tests '*MultitenantJdbcClientDetailsServiceTests' \
+    :cloudfoundry-identity-uaa:test --tests '*ClientSecretMetadataMockMvcTests' || exit 1
+done
+```
+
+`ClientSecretMetadataMigrationTests` upgrades a populated 4.115 schema with NULL, empty, single, and paired secrets.
+It checks migration defaults, hash preservation, persistent legacy identifiers, old-style inserts/updates during a
+rolling upgrade, and rotation after migration. It uses the existing migration-test database cleanup and reseeding.
+
+`MultitenantJdbcClientDetailsServiceTests.SecretMetadata` covers NULL-safe and case-sensitive comparisons, zone
+isolation, retry exhaustion, and legacy reconciliation. Concurrent tests use separate service instances and JDBC
+connections, synchronizing reads for competing legacy backfills and for additions in both autocommit and transactions.
+Commit/rollback tests compare secret hashes, metadata, and the version together. The MySQL-specific snapshot test
+also checks rotation after an earlier repeatable-read snapshot.
+
+The bootstrap tests verify `replaceClientSecrets` for configured pairs, including null entries, and reject a
+regression to separate update/add calls. Database-backed bootstrap tests verify retained identifiers and the
+persisted hashes after replacement and reordering.
+
 ### SAML dependency upgrades
 
 UAA aligns all OpenSAML modules to the `opensaml` version in `gradle/libs.versions.toml`, including Spring Security's
