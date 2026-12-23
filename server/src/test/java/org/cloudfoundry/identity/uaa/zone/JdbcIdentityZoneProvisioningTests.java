@@ -282,6 +282,20 @@ class JdbcIdentityZoneProvisioningTests {
     }
 
     @Test
+    void retrievesStablePagesIncludingInactiveZones() {
+        IdentityZone second = MultitenancyFixture.identityZone("page-b", "page-b");
+        second.setActive(false);
+        jdbcIdentityZoneProvisioning.create(second);
+        jdbcIdentityZoneProvisioning.create(MultitenancyFixture.identityZone("page-a", "page-a"));
+
+        assertThat(jdbcIdentityZoneProvisioning.retrievePage(0, 2))
+                .extracting(IdentityZone::getId).containsExactly("page-a", "page-b");
+        assertThat(jdbcIdentityZoneProvisioning.retrievePage(2, 2))
+                .extracting(IdentityZone::getId).containsExactly(IdentityZone.getUaaZoneId());
+        assertThat(jdbcIdentityZoneProvisioning.retrievePage(3, 2)).isEmpty();
+    }
+
+    @Test
     void getIdentityZoneBySubdomain() {
         IdentityZone identityZone = MultitenancyFixture.identityZone(randomValueStringGenerator.generate(), randomValueStringGenerator.generate());
         identityZone.setId(randomValueStringGenerator.generate());

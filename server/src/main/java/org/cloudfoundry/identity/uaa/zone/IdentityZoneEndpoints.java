@@ -40,6 +40,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
@@ -120,9 +121,44 @@ public class IdentityZoneEndpoints implements ApplicationEventPublisherAware {
         return identityZone;
     }
 
-    @GetMapping
     public List<IdentityZone> getIdentityZones() {
         return filterForCurrentZone(zoneDao.retrieveAll());
+    }
+
+    @GetMapping
+    public ResponseEntity<List<IdentityZone>> getIdentityZones(
+            @RequestParam(value = "startIndex", required = false) String startIndex,
+            @RequestParam(value = "count", required = false) String count) {
+        if (startIndex == null && count == null) {
+            return ResponseEntity.ok(getIdentityZones());
+        }
+
+        int first;
+        int size;
+        try {
+            first = StringUtils.hasText(startIndex) ? Integer.parseInt(startIndex.trim()) : 1;
+            size = StringUtils.hasText(count) ? Integer.parseInt(count.trim()) : 100;
+        } catch (NumberFormatException e) {
+            return ResponseEntity.badRequest().build();
+        }
+        if (first < 1 || size < 1 || size > 500) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        if (IdentityZoneHolder.isUaa()) {
+            return ResponseEntity.ok(filterForCurrentZone(zoneDao.retrievePage(first - 1, size)));
+        }
+
+        // Page only the zones visible to this tenant, not the system-wide list.
+        if (first > 1) {
+            return ResponseEntity.ok(List.of());
+        }
+        try {
+            IdentityZone zone = zoneDao.retrieveIgnoreActiveFlag(IdentityZoneHolder.getCurrentZoneId());
+            return ResponseEntity.ok(filterForCurrentZone(List.of(zone)));
+        } catch (ZoneDoesNotExistsException e) {
+            return ResponseEntity.ok(List.of());
+        }
     }
 
     protected List<IdentityZone> filterForCurrentZone(List<IdentityZone> zones) {
