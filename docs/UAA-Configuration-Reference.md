@@ -338,6 +338,7 @@ or `$CLOUDFOUNDRY_CONFIG_PATH/uaa.yml`.
 | [↪](#resttemplatemaxkeepalive) `rest.template.maxKeepAlive` | `0`| Max keep-alive (ms)|
 | [↪](#resttemplatevalidateafterinactivity) `rest.template.validateAfterInactivity` | `2000`| Validate after inactivity (ms)|
 | [↪](#resttemplateretrycount) `rest.template.retryCount` | `0`| HTTP retry count|
+| [↪](#resttemplateallowloopback) `rest.template.allowLoopback` | `false`| Allow loopback OIDC discovery/JWKS fetches for development/integration tests|
 
 ### Tracing (Brave/Zipkin)
 
@@ -1220,7 +1221,9 @@ Bootstrap client definitions loaded at startup. Each entry is keyed by client ID
 - `autoapprove` — Auto-approved scopes
 - `allowpublic` — Allow public (no secret) auth
 - `jwks` — Inline JWKS for private_key_jwt auth
-- `jwks_uri` — URI to fetch JWKS
+- `jwks_uri` — URI to fetch JWKS. Fetches require public destination addresses, reject localhost/private networks,
+  do not follow redirects, and connect directly without JVM-configured HTTP proxies. Use inline `jwks` if necessary.
+  Development/integration servers can opt into loopback fetches with [`rest.template.allowLoopback`](#resttemplateallowloopback)
 - `jwt_creds` — JSON string of federated private_key_jwt credentials (RFC 7523), each with
   `iss`, either `sub` or `sub_pattern`, and an optional `aud`. See
   [UAA-Client-Authentication.md](UAA-Client-Authentication.md) for subject patterns.
@@ -2298,6 +2301,15 @@ External OAuth 2.0 and OIDC provider definitions. Each provider entry includes:
   full chain); use multiple entries to supply independent trust anchors, such as during a CA rotation. Ignored if
   `skipSslValidation` is `true`
 
+OIDC discovery (`discoveryUrl`) and JWKS (`tokenKeyUrl`) fetches reject private, loopback, link-local, cloud-metadata,
+multicast, unspecified, IPv6 unique-local, and carrier-grade NAT addresses at connection time. Redirects are disabled,
+and these fetches connect directly without JVM-configured HTTP proxies so that UAA controls destination DNS resolution.
+Neither `caCertificates` nor `skipSslValidation` bypasses these restrictions. Private-network providers must expose
+publicly reachable discovery/JWKS endpoints, or configure endpoints explicitly and use an inline `tokenKey` instead.
+Development/integration servers can enable [`rest.template.allowLoopback`](#resttemplateallowloopback) for local fixtures.
+Discovery cache entries are isolated by HTTP transport: unrestricted SAML fetches or transports with different
+DNS/TLS policies cannot supply cached content to guarded OIDC discovery requests.
+
 [Back to table](#login--branding)
 
 ---
@@ -2749,7 +2761,8 @@ supported. A pattern is also ignored if it is longer than 512 characters, its co
 more than 1000, its length multiplied by that product is more than 50,000 (for example, a 480-character group repeated
 1000 times), or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per
 list. An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
-that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+that
+are not usable are logged and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2765,9 +2778,12 @@ Regex patterns for allowed CORS origins (non-XHR). Patterns use RE2/J syntax and
 Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
 ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
 multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
-or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
-An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
-that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+or it compiles
+to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than
+2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged
+and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2831,9 +2847,12 @@ Regex patterns for URIs that allow XHR CORS requests. Patterns use RE2/J syntax 
 Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
 ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
 multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
-or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
-An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
-that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+or it compiles
+to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than
+2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged
+and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -2849,9 +2868,12 @@ Regex patterns for allowed XHR CORS origins. Patterns use RE2/J syntax and are m
 Backreferences, lookahead/lookbehind, possessive quantifiers and atomic groups are not supported. A pattern is also
 ignored if it is longer than 512 characters, its counted repetitions (`{n,m}`) multiply to more than 1000, its length
 multiplied by that product is more than 50,000 (for example, a 480-character group repeated 1000 times),
-or it compiles to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
-An `Origin` longer than 2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
-that are not usable are logged and ignored, so the requests they would have allowed are rejected.
+or it compiles
+to more than 2000 instructions. At most 32 patterns (8192 instructions in total) are used per list.
+An `Origin` longer than
+2048 characters or a request URI longer than 8192 characters is never allowed. Patterns
+that are not usable are logged
+and ignored, so the requests they would have allowed are rejected.
 
 [Back to table](#cors)
 
@@ -3449,6 +3471,34 @@ Time (in milliseconds) after which an idle connection is validated before reuse.
 **Type:** `int`
 
 Number of times to retry failed outbound HTTP requests. `0` means no retries.
+
+[Back to table](#rest-template-http-client)
+
+---
+
+### `rest.template.allowLoopback`
+
+**Default:** `false`
+**Source:** `@Value("${rest.template.allowLoopback:false}")` in
+[`RestTemplateConfig`](../server/src/main/java/org/cloudfoundry/identity/uaa/impl/config/RestTemplateConfig.java)
+**Type:** `boolean`
+
+Allows OIDC discovery and client/IdP JWKS fetches to loopback addresses (`127.0.0.0/8` and `::1`), including background
+refreshes. Intended only for development and integration tests; keep `false` in production. The shared dev/test server
+configuration in `scripts/boot/uaa.yml` enables it for both embedded Boot and standalone Tomcat integration tests.
+
+The exception checks resolved IP addresses, so local zone aliases work when they resolve to loopback. Other private,
+link-local, metadata, multicast, unspecified, and carrier-grade NAT addresses remain blocked. Redirects remain disabled
+and connections remain direct. TLS validation still follows `caCertificates` and `skipSslValidation` independently.
+Client `jwks_uri` registration validation is unchanged: the existing development HTTP URI form requires `localhost`.
+
+**Example (development/test server `uaa.yml` only):**
+
+```yaml
+rest:
+  template:
+    allowLoopback: true
+```
 
 [Back to table](#rest-template-http-client)
 

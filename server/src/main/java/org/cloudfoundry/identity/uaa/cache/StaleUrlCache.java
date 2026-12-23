@@ -108,6 +108,7 @@ public class StaleUrlCache implements UrlContentCache {
 
     static class UriRequest {
         final String uri;
+        // Transport identity is part of the key: cached content must not bypass a caller's DNS/TLS policy.
         final RestTemplate template;
         final HttpMethod method;
         final HttpEntity<?> requestEntity;
@@ -132,6 +133,7 @@ public class StaleUrlCache implements UrlContentCache {
             final int prime = 31;
             int result = 1;
             result = prime * result + (uri == null ? 0 : uri.hashCode());
+            result = prime * result + System.identityHashCode(template);
             result = prime * result + maxResponseBytes;
             return result;
         }
@@ -148,7 +150,7 @@ public class StaleUrlCache implements UrlContentCache {
                 return false;
             }
             UriRequest other = (UriRequest) obj;
-            return Objects.equals(uri, other.uri) && maxResponseBytes == other.maxResponseBytes;
+            return Objects.equals(uri, other.uri) && template == other.template && maxResponseBytes == other.maxResponseBytes;
         }
     }
 

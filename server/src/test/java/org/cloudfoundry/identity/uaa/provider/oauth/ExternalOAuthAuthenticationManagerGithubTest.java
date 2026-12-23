@@ -2,12 +2,14 @@ package org.cloudfoundry.identity.uaa.provider.oauth;
 
 import com.github.benmanes.caffeine.cache.Ticker;
 import org.cloudfoundry.identity.uaa.cache.StaleUrlCache;
+import org.cloudfoundry.identity.uaa.impl.config.RestTemplateConfig;
 import org.cloudfoundry.identity.uaa.oauth.KeyInfoService;
 import org.cloudfoundry.identity.uaa.oauth.TokenEndpointBuilder;
 import org.cloudfoundry.identity.uaa.provider.IdentityProvider;
 import org.cloudfoundry.identity.uaa.provider.IdentityProviderProvisioning;
 import org.cloudfoundry.identity.uaa.provider.RawExternalOAuthIdentityProviderDefinition;
 import org.cloudfoundry.identity.uaa.provider.oauth.ExternalOAuthAuthenticationManager.AuthenticationData;
+import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.util.TimeServiceImpl;
 import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
@@ -46,6 +48,7 @@ class ExternalOAuthAuthenticationManagerGithubTest {
     private static final String USER_INFO_URL = "https://api.github.example.com/user";
 
     private MockRestServiceServer mockGithubServer;
+    private MockRestServiceServer mockMetadataServer;
 
     private ExternalOAuthAuthenticationManager authManager;
     private String origin;
@@ -85,11 +88,13 @@ class ExternalOAuthAuthenticationManagerGithubTest {
         RestTemplate trustingRestTemplate = null;
         RestTemplate nonTrustingRestTemplate = new RestTemplate();
         mockGithubServer = MockRestServiceServer.createServer(nonTrustingRestTemplate);
+        RestTemplateConfig restTemplateConfig = RestTemplateConfig.createDefaults();
+        RestTemplate safeRestTemplate = restTemplateConfig.safeRestTemplate();
+        mockMetadataServer = MockRestServiceServer.createServer(safeRestTemplate);
 
         OidcMetadataFetcher oidcMetadataFetcher = new OidcMetadataFetcher(
                 new StaleUrlCache(Duration.ofMinutes(2), new TimeServiceImpl(), 10, Ticker.disabledTicker()),
-                trustingRestTemplate,
-                nonTrustingRestTemplate
+                safeRestTemplate, new IdpOutboundTrustCache(), restTemplateConfig
         );
         authManager = new ExternalOAuthAuthenticationManager(identityProviderProvisioning, new IdentityZoneManagerImpl(), trustingRestTemplate,
                 nonTrustingRestTemplate, tokenEndpointBuilder, new KeyInfoService(uaaIssuerBaseUrl), oidcMetadataFetcher, false);
@@ -139,6 +144,7 @@ class ExternalOAuthAuthenticationManagerGithubTest {
 
         // Then
         mockGithubServer.verify();
+        mockMetadataServer.verify();
         assertThat(authenticationData.getUsername()).isEqualTo("octocat@github.example.com");
 
         Map<String, Object> claims = authenticationData.getClaims();

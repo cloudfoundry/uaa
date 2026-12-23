@@ -52,8 +52,6 @@ public class OidcMetadataFetcher implements DisposableBean {
     private static final int JWKS_REFRESH_QUEUE_CAPACITY = 1_000;
 
     private final UrlContentCache contentCache;
-    private final RestTemplate trustingRestTemplate;
-    private final RestTemplate nonTrustingRestTemplate;
     private final RestTemplate safeRestTemplate;
     private final IdpOutboundTrustCache trustCache;
     private final RestTemplateConfig restTemplateConfig;
@@ -74,44 +72,25 @@ public class OidcMetadataFetcher implements DisposableBean {
         return executor;
     }
 
+    /**
+     * The guarded default transport and the custom-CA/skip-validation transports must use the same policy.
+     * Supply the {@code restTemplateConfig} used to create {@code safeRestTemplate} explicitly.
+     */
     public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate
-    ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, nonTrustingRestTemplate);
-    }
-
-    public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
-            RestTemplate safeRestTemplate
-    ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, safeRestTemplate,
-                new IdpOutboundTrustCache(), RestTemplateConfig.createDefaults());
-    }
-
-    public OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
             RestTemplate safeRestTemplate,
             IdpOutboundTrustCache trustCache,
             RestTemplateConfig restTemplateConfig
     ) {
-        this(contentCache, trustingRestTemplate, nonTrustingRestTemplate, safeRestTemplate, trustCache,
-                restTemplateConfig, Ticker.systemTicker());
+        this(contentCache, safeRestTemplate, trustCache, restTemplateConfig, Ticker.systemTicker());
     }
 
     OidcMetadataFetcher(UrlContentCache contentCache,
-            RestTemplate trustingRestTemplate,
-            RestTemplate nonTrustingRestTemplate,
             RestTemplate safeRestTemplate,
             IdpOutboundTrustCache trustCache,
             RestTemplateConfig restTemplateConfig,
             Ticker ticker
     ) {
         this.contentCache = contentCache;
-        this.trustingRestTemplate = trustingRestTemplate;
-        this.nonTrustingRestTemplate = nonTrustingRestTemplate;
         this.safeRestTemplate = safeRestTemplate;
         this.trustCache = trustCache;
         this.restTemplateConfig = restTemplateConfig;
@@ -235,8 +214,7 @@ public class OidcMetadataFetcher implements DisposableBean {
     }
 
     private CachedKeySet fetchAndParseClientJwks(String jwksUri) throws OidcMetadataFetchingException {
-        RestTemplate template = isLocalhost(jwksUri) ? nonTrustingRestTemplate : safeRestTemplate;
-        byte[] rawContents = getResponseWithLimit(jwksUri, template, jwksRequestCallback(null), MAX_JWKS_RESPONSE_SIZE, true);
+        byte[] rawContents = getResponseWithLimit(jwksUri, safeRestTemplate, jwksRequestCallback(null), MAX_JWKS_RESPONSE_SIZE, true);
         if (rawContents != null && rawContents.length > 0) {
             String json = new String(rawContents, StandardCharsets.UTF_8);
             requireAtMostKeys(json, ClientJwtConfiguration.MAX_KEY_SIZE);
@@ -290,15 +268,6 @@ public class OidcMetadataFetcher implements DisposableBean {
         };
     }
 
-    private static boolean isLocalhost(String uri) {
-        try {
-            String host = java.net.URI.create(uri).getHost();
-            return "localhost".equals(host);
-        } catch (IllegalArgumentException _) {
-            return false;
-        }
-    }
-
     private String getClientAuthHeader(AbstractExternalOAuthIdentityProviderDefinition<?> config) {
         if (config.getRelyingPartySecret() == null) {
             return null;
@@ -310,10 +279,7 @@ public class OidcMetadataFetcher implements DisposableBean {
     private OidcMetadata fetchMetadata(OIDCIdentityProviderDefinition definition) throws OidcMetadataFetchingException {
         String uri = definition.getDiscoveryUrl().toString();
         RestTemplate restTemplate = resolveRestTemplate(definition);
-        // A per-IdP merged-trust RestTemplate can't safely share contentCache's entries with other
-        // IdPs/zones that happen to point at the same discoveryUrl but a different trust config --
-        // contentCache keys purely on the URL, not on which RestTemplate fetched it -- so bypass the
-        // cache entirely whenever caCertificates is in play.
+        // Keep custom-CA discovery uncached so each fetch validates against the current trust configuration.
         byte[] rawContents = hasCustomTrust(definition)
                 ? getResponseWithLimit(uri, restTemplate, restTemplate.acceptHeaderRequestCallback(byte[].class), MAX_DISCOVERY_RESPONSE_SIZE, false)
                 : contentCache.getUrlContent(uri, restTemplate, MAX_DISCOVERY_RESPONSE_SIZE);
@@ -325,8 +291,8 @@ public class OidcMetadataFetcher implements DisposableBean {
     }
 
     private RestTemplate resolveRestTemplate(AbstractExternalOAuthIdentityProviderDefinition<?> config) {
-        return trustCache.resolveRestTemplate(identityKeyFor(config), config.getCaCertificates(), config.isSkipSslValidation(),
-                restTemplateConfig.timeout, restTemplateConfig.timeout, restTemplateConfig, trustingRestTemplate, nonTrustingRestTemplate);
+        return trustCache.resolveSafeRestTemplate(identityKeyFor(config), config.getCaCertificates(), config.isSkipSslValidation(),
+                restTemplateConfig.timeout, restTemplateConfig.timeout, restTemplateConfig, safeRestTemplate);
     }
 
     private static boolean hasCustomTrust(AbstractExternalOAuthIdentityProviderDefinition<?> config) {

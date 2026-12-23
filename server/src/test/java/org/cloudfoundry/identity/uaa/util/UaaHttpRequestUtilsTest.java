@@ -2,14 +2,19 @@ package org.cloudfoundry.identity.uaa.util;
 
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
+import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.routing.HttpRoutePlanner;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.protocol.HttpContext;
+import org.cloudfoundry.identity.uaa.cache.StaleUrlCache;
 import org.cloudfoundry.identity.uaa.impl.config.RestTemplateConfig;
+import org.cloudfoundry.identity.uaa.provider.OIDCIdentityProviderDefinition;
+import org.cloudfoundry.identity.uaa.provider.oauth.OidcMetadataFetcher;
 import org.cloudfoundry.identity.uaa.security.IdpOutboundTrustCache;
 import org.cloudfoundry.identity.uaa.test.network.NetworkTestUtils;
 import org.junit.jupiter.api.AfterAll;
@@ -18,8 +23,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
@@ -27,12 +38,17 @@ import org.springframework.web.client.RestTemplate;
 
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.cert.CertificateEncodingException;
@@ -45,14 +61,20 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.fail;
 import static org.cloudfoundry.identity.uaa.util.UaaHttpRequestUtils.createRequestFactory;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.http.HttpStatus.OK;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class UaaHttpRequestUtilsTest {
 
     private static final String HTTP_HOST_PROPERTY = "http.proxyHost";
@@ -144,6 +166,69 @@ class UaaHttpRequestUtilsTest {
         System.setProperty(HTTPS_HOST_PROPERTY, ip);
         System.setProperty(HTTPS_PORT_PROPERTY, String.valueOf(httpServer.getAddress().getPort()));
         testHttpProxy("https://google.com:443/", httpServer.getAddress().getPort(), ip, false);
+    }
+
+    @Test
+    void safeRequestFactory_doesNotDelegateTargetResolutionToSystemProxy() throws Exception {
+        System.setProperty(HTTP_HOST_PROPERTY, "localhost");
+        System.setProperty(HTTP_PORT_PROPERTY, String.valueOf(httpServer.getAddress().getPort()));
+        HttpComponentsClientHttpRequestFactory factory = (HttpComponentsClientHttpRequestFactory)
+                UaaHttpRequestUtils.createSafeRequestFactory(RestTemplateConfig.createDefaults());
+        HttpRoutePlanner planner = (HttpRoutePlanner) ReflectionTestUtils.getField(factory.getHttpClient(), "routePlanner");
+
+        assertThat(planner.determineRoute(new HttpHost("http", "example.com", 80), HttpClientContext.create()).getProxyHost())
+                .isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"default,0", "default,60000", "skip,0", "skip,60000", "custom,0", "custom,60000"})
+    void safeTransport_rechecksDnsAfterConnectionCloses(String trust, int maxKeepAlive) throws Exception {
+        AtomicReference<InetAddress> address = new AtomicReference<>(InetAddress.getByName("127.0.0.1"));
+        DnsResolver delegate = mock(DnsResolver.class);
+        when(delegate.resolve("idp.example.org")).thenAnswer(_ -> new InetAddress[]{address.get()});
+        DnsResolver resolver = new PrivateNetworkBlockingDnsResolver(delegate, true);
+        UaaHttpRequestUtils.HttpClientConfig config = new UaaHttpRequestUtils.HttpClientConfig(
+                10, 5, maxKeepAlive, 2000, 0, 2000, 2000, 2000);
+        HttpClientBuilder builder = "custom".equals(trust)
+                ? UaaHttpRequestUtils.getClientBuilder(SSLContext.getDefault(), config, resolver)
+                : UaaHttpRequestUtils.getClientBuilder("skip".equals(trust), config, resolver);
+        HttpComponentsClientHttpRequestFactory factory = (HttpComponentsClientHttpRequestFactory)
+                createRequestFactory(builder, 2000);
+        RestTemplate template = new RestTemplate(factory);
+        List<InetSocketAddress> connections = new CopyOnWriteArrayList<>();
+        AtomicBoolean closeConnection = new AtomicBoolean();
+        httpServer.createContext("/dns", exchange -> {
+            connections.add(exchange.getRemoteAddress());
+            if (closeConnection.get()) {
+                exchange.getResponseHeaders().add("Connection", "close");
+            }
+            byte[] body = "OK".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        String url = "http://idp.example.org:" + httpServer.getAddress().getPort() + "/dns";
+
+        try {
+            assertThat(template.getForObject(url, String.class)).isEqualTo("OK");
+            assertThat(template.getForObject(url, String.class)).isEqualTo("OK");
+            assertThat(connections).hasSize(2);
+            if (maxKeepAlive > 0) {
+                assertThat(connections.get(1)).isEqualTo(connections.getFirst());
+            } else {
+                assertThat(connections.get(1)).isNotEqualTo(connections.getFirst());
+            }
+            closeConnection.set(true);
+            assertThat(template.getForObject(url, String.class)).isEqualTo("OK");
+            address.set(InetAddress.getByName("169.254.169.254"));
+
+            assertThatThrownBy(() -> template.getForObject(url, String.class))
+                    .hasRootCauseInstanceOf(UnknownHostException.class)
+                    .hasStackTraceContaining("blocked address: 169.254.169.254");
+            assertThat(connections).hasSize(3);
+        } finally {
+            factory.destroy();
+        }
     }
 
     public void testHttpProxy(String url, int expectedPort, String expectedHost, boolean wantHandlerInvoked) {
@@ -358,6 +443,82 @@ class UaaHttpRequestUtilsTest {
             RestTemplate restTemplate = new RestTemplate(
                     createRequestFactory(sslContext, 10_000, 10_000, RestTemplateConfig.createDefaults()));
             assertThat(restTemplate.getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"skip", "custom"})
+        void safeTransport_preservesConfiguredTlsTrust(String trust) {
+            assertThat(safeTemplate(trust).getForEntity(chainedUrl, String.class).getStatusCode()).isEqualTo(OK);
+        }
+
+        @Test
+        void safeTransport_withDefaultTrust_rejectsUntrustedChain() {
+            assertThatThrownBy(() -> safeTemplate("default").getForEntity(chainedUrl, String.class))
+                    .hasCauseInstanceOf(SSLHandshakeException.class);
+        }
+
+        @Test
+        void safeTransport_withCustomTrust_rejectsWrongHostname() {
+            assertThatThrownBy(() -> safeTemplate("custom").getForEntity(
+                    chainedUrl.replace("localhost", "127.0.0.1"), String.class))
+                    .hasRootCauseInstanceOf(SSLPeerUnverifiedException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 60000})
+        void discovery_afterSkipValidation_cannotReuseCachedContentOrConnectionWithDefaultTrust(int maxKeepAlive)
+                throws Exception {
+            chainedServer.createContext("/discovery", exchange -> {
+                byte[] body = "{\"issuer\":\"https://localhost\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            RestTemplateConfig config = RestTemplateConfig.createDefaults();
+            config.allowLoopback = true;
+            config.maxKeepAlive = maxKeepAlive;
+            StaleUrlCache cache = new StaleUrlCache(new TimeServiceImpl());
+            OidcMetadataFetcher fetcher = new OidcMetadataFetcher(cache,
+                    config.safeRestTemplate(),
+                    new IdpOutboundTrustCache(), config);
+            OIDCIdentityProviderDefinition definition = new OIDCIdentityProviderDefinition();
+            definition.setDiscoveryUrl(URI.create(chainedUrl + "discovery").toURL());
+            definition.setSkipSslValidation(true);
+
+            try {
+                fetcher.fetchMetadataAndUpdateDefinition(definition);
+                assertThat(definition.getIssuer()).isEqualTo("https://localhost");
+                assertThat(cache.size()).isOne();
+                definition.setSkipSslValidation(false);
+
+                assertThatThrownBy(() -> fetcher.fetchMetadataAndUpdateDefinition(definition))
+                        .hasCauseInstanceOf(SSLHandshakeException.class);
+            } finally {
+                fetcher.destroy();
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"default", "skip", "custom"})
+        void safeTransport_neverFollowsRedirects(String trust) {
+            httpServer.createContext("/redirect", exchange -> {
+                exchange.getResponseHeaders().add("Location", "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/");
+                exchange.sendResponseHeaders(302, -1);
+                exchange.close();
+            });
+            var response = safeTemplate(trust).getForEntity(
+                    "http://localhost:" + httpServer.getAddress().getPort() + "/redirect", String.class);
+
+            assertThat(response.getStatusCode().value()).isEqualTo(302);
+            assertThat(httpResponseHandler.wasInvoked()).isFalse();
+        }
+
+        private RestTemplate safeTemplate(String trust) {
+            RestTemplateConfig config = RestTemplateConfig.createDefaults();
+            config.allowLoopback = true;
+            return new IdpOutboundTrustCache().resolveSafeRestTemplate("test-idp",
+                    "custom".equals(trust) ? List.of(pem(chained.rootCertificate())) : List.of(),
+                    "skip".equals(trust), 10_000, 10_000, config, config.safeRestTemplate());
         }
 
         private String pem(X509Certificate certificate) {

@@ -27,6 +27,10 @@ public class RestTemplateConfig {
     @Value("${rest.template.retryCount:0}")
     public int retryCount;
 
+    // Development/integration servers only; all other private-network restrictions still apply.
+    @Value("${rest.template.allowLoopback:false}")
+    public boolean allowLoopback;
+
     @Bean
     public RestTemplate nonTrustingRestTemplate() {
         return new RestTemplate(UaaHttpRequestUtils.createRequestFactory(false, timeout, timeout, this));

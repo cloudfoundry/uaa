@@ -22,7 +22,6 @@ import net.shibboleth.shared.xml.ParserPool;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.cloudfoundry.identity.uaa.util.UaaUrlUtils;
-import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.ZoneAware;
 import org.opensaml.core.config.ConfigurationService;
 import org.opensaml.core.xml.XMLObject;
@@ -115,6 +114,9 @@ import static org.cloudfoundry.identity.uaa.util.UaaUrlUtils.normalizeUrlForPort
  * - {@code ValidationContext.getValidationFailureMessage()} renamed to {@code getValidationFailureMessages()}
  * - {@code ConditionValidator.validate()} now throws {@code AssertionValidationException}
  * - {@code BearerSubjectConfirmationValidator.validateAddress()} removed (address validation dropped)
+ * <p/>
+ * OpenSAML 5.3 adds a {@code SAML20AssertionValidator} constructor accepting a list of assertion validators.
+ * Pass an empty list instead of {@code null} to select it without adding custom assertion validation.
  */
 public final class OpenSaml5AuthenticationProvider implements AuthenticationProvider, ZoneAware {
 
@@ -691,7 +693,7 @@ public final class OpenSaml5AuthenticationProvider implements AuthenticationProv
         }
 
         private static final SAML20AssertionValidator attributeValidator = new SAML20AssertionValidator(conditions,
-                subjects, statements, null, null, null) {
+                subjects, statements, List.of(), null, null) {
             @Nonnull
             @Override
             protected ValidationResult validateSignature(Assertion token, ValidationContext context) {
@@ -700,7 +702,7 @@ public final class OpenSaml5AuthenticationProvider implements AuthenticationProv
         };
 
         static SAML20AssertionValidator createSignatureValidator(SignatureTrustEngine engine) {
-            return new SAML20AssertionValidator(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), null, engine,
+            return new SAML20AssertionValidator(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), List.of(), engine,
                     validator) {
                 @Nonnull
                 @Override

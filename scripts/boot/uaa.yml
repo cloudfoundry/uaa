@@ -11,6 +11,12 @@ servlet:
 issuer:
   uri: http://localhost:8080/uaa
 
+# This config is shared by local development, Boot integration tests and Tomcat integration tests.
+# Allow local OIDC discovery/JWKS fixtures; production defaults to blocking loopback.
+rest:
+  template:
+    allowLoopback: true
+
 #The secret that an external login server will use to authenticate to the uaa using the id `login`
 LOGIN_SECRET: loginsecret
 
