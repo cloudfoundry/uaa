@@ -8,6 +8,7 @@ import org.cloudfoundry.identity.uaa.saml.SamlKey;
 import org.cloudfoundry.identity.uaa.scim.ScimGroup;
 import org.cloudfoundry.identity.uaa.scim.ScimGroupProvisioning;
 import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -69,6 +70,12 @@ class IdentityZoneEndpointsTests {
     @BeforeEach
     void setUp() {
         endpoints.setApplicationEventPublisher(mockApplicationEventPublisher);
+    }
+
+    @AfterEach
+    void tearDown() {
+        IdentityZoneHolder.clear();
+        SecurityContextHolder.clearContext();
     }
 
     @Test
