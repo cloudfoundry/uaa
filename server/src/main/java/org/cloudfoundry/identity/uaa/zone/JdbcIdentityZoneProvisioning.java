@@ -79,6 +79,11 @@ public class JdbcIdentityZoneProvisioning implements IdentityZoneProvisioning, S
     }
 
     @Override
+    public List<IdentityZone> retrievePage(int offset, int count) {
+        return jdbcTemplate.query(IDENTITY_ZONES_QUERY + "order by id limit ? offset ?", mapper, count, offset);
+    }
+
+    @Override
     public IdentityZone retrieveBySubdomain(String subdomain) {
         if (subdomain == null) {
             throw new EmptyResultDataAccessException("Subdomain cannot be null", 1);

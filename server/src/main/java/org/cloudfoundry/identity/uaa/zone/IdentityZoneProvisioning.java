@@ -13,6 +13,7 @@
  *******************************************************************************/
 package org.cloudfoundry.identity.uaa.zone;
 
+import java.util.Comparator;
 import java.util.List;
 
 public interface IdentityZoneProvisioning {
@@ -26,6 +27,14 @@ public interface IdentityZoneProvisioning {
     IdentityZone retrieveBySubdomain(String subdomain);
 
     List<IdentityZone> retrieveAll();
+
+    default List<IdentityZone> retrievePage(int offset, int count) {
+        return retrieveAll().stream()
+                .sorted(Comparator.comparing(IdentityZone::getId))
+                .skip(offset)
+                .limit(count)
+                .toList();
+    }
 
     default IdentityZone retrieveIgnoreActiveFlag(String id) {
         return retrieve(id);
