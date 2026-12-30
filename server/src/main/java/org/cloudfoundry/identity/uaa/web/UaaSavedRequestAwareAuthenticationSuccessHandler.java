@@ -30,9 +30,6 @@ import org.springframework.security.web.savedrequest.SavedRequest;
 import org.cloudfoundry.identity.uaa.zone.IdentityZoneHolder;
 
 import java.io.IOException;
-import java.util.Collections;
-import java.util.List;
-import java.util.Optional;
 
 import static org.cloudfoundry.identity.uaa.util.SessionUtils.SAVED_REQUEST_SESSION_ATTRIBUTE;
 
@@ -63,11 +60,7 @@ public class UaaSavedRequestAwareAuthenticationSuccessHandler extends SavedReque
         if (savedRequest == null) {
             String relayState = UaaStringUtils.getCleanedUserControlString(request.getParameter(Saml2ParameterNames.RELAY_STATE), UaaStringUtils.EMPTY_STRING);
             if (UaaStringUtils.hasText(relayState) && UaaUrlUtils.isUrl(relayState)) {
-                List<String> samlRelayStateWhitelist = Optional.ofNullable(
-                        IdentityZoneHolder.get().getConfig().getLinks().getLogout().getWhitelist()
-                ).orElse(Collections.emptyList());
-                String fallbackUrl = this.getDefaultTargetUrl();
-                String redirectUri = UaaUrlUtils.findMatchingRedirectUri(samlRelayStateWhitelist, relayState, fallbackUrl);
+                String redirectUri = determineRelayStateTargetUrl(relayState);
                 log.debug("Redirecting after SAML login. requestedRelayState='{}' redirectUri='{}'", relayState, redirectUri);
                 this.getRedirectStrategy().sendRedirect(request, response, redirectUri);
             } else {
@@ -91,9 +84,10 @@ public class UaaSavedRequestAwareAuthenticationSuccessHandler extends SavedReque
         String trustedRedirect = consumeTrustedRedirect(request);
         Object redirectAttribute = request.getAttribute(URI_OVERRIDE_ATTRIBUTE);
         String redirectFormParam = request.getParameter(FORM_REDIRECT_PARAMETER);
-        if (redirectAttribute != null) {
-            log.debug("Returning redirectAttribute saved URI: {}", redirectAttribute);
-            return (String) redirectAttribute;
+        if (redirectAttribute instanceof String relayState) {
+            String redirectUri = determineRelayStateTargetUrl(relayState);
+            log.debug("Returning validated redirect override URI: {}", redirectUri);
+            return redirectUri;
         } else if (UaaStringUtils.hasText(trustedRedirect)) {
             log.debug("Returning server-validated saved URI: {}", trustedRedirect);
             return trustedRedirect;
@@ -102,6 +96,13 @@ public class UaaSavedRequestAwareAuthenticationSuccessHandler extends SavedReque
         } else {
             return super.determineTargetUrl(request, response);
         }
+    }
+
+    private String determineRelayStateTargetUrl(String relayState) {
+        return UaaUrlUtils.findMatchingRedirectUri(
+                IdentityZoneHolder.get().getConfig().getLinks().getLogout().getWhitelist(),
+                relayState,
+                getDefaultTargetUrl());
     }
 
     private String consumeTrustedRedirect(HttpServletRequest request) {

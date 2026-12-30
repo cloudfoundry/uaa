@@ -84,6 +84,19 @@ the probe's time limits. The probe has up to 30 seconds to load the certificate 
 after it signals readiness, claim extraction must finish within eight seconds. This keeps slow JVM or cryptographic
 setup from being mistaken for a regex hang while preserving the bounded check and verifying that benign claims survive.
 
+### SAML redirect regressions
+
+`SamlAuthenticationMockMvcTests.RelayStateRedirectTests` submits signed SAML responses through the MockMvc security
+filter chain. It covers the bootstrapped system-zone allowlist, persisted tenant allowlists for subdomain and zone-path
+requests, rejection of URLs allowed only by another zone, and context-relative fallbacks for missing or empty allowlists.
+It also verifies that saved OAuth authorization requests take precedence over both incoming RelayState URLs and stored
+SAML redirect overrides.
+
+```bash
+./gradlew :cloudfoundry-identity-uaa:test --no-daemon \
+  --tests '*SamlAuthenticationMockMvcTests*'
+```
+
 ### SAML dependency upgrades
 
 UAA aligns all OpenSAML modules to the `opensaml` version in `gradle/libs.versions.toml`, including Spring Security's

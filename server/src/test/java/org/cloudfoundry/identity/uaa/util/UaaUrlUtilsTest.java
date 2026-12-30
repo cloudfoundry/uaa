@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -23,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.cloudfoundry.identity.uaa.util.UaaUrlUtils.normalizeUrlForPortComparison;
@@ -340,7 +342,7 @@ class UaaUrlUtilsTest {
 
         //does not match pattern, but no fallback
         matchingRedirectUri2 = UaaUrlUtils.findMatchingRedirectUri(Collections.singleton("http://matching.redirect/*"), "http://does.not.match/redirect", null);
-        assertThat(matchingRedirectUri2).isEqualTo("http://does.not.match/redirect");
+        assertThat(matchingRedirectUri2).isNull();
 
         //does not match pattern, but fallback provided
         matchingRedirectUri2 = UaaUrlUtils.findMatchingRedirectUri(Collections.singleton("http://matching.redirect/*"), "http://does.not.match/redirect", "http://fallback.url/redirect");
@@ -360,6 +362,20 @@ class UaaUrlUtilsTest {
         String fallback = "http://fallback.to/this";
         String matchingRedirectUri5 = UaaUrlUtils.findMatchingRedirectUri(Collections.singleton(pattern3), redirect5, fallback);
         assertThat(matchingRedirectUri5).isEqualTo(fallback);
+    }
+
+    @ParameterizedTest
+    @MethodSource("redirectAllowlists")
+    void findMatchingRedirectUri_unlistedUrlReturnsOnlyTheFallback(List<String> redirectUris) {
+        String requestedRedirectUri = "https://attacker.example/phishing";
+
+        assertThat(UaaUrlUtils.findMatchingRedirectUri(redirectUris, requestedRedirectUri, null)).isNull();
+        assertThat(UaaUrlUtils.findMatchingRedirectUri(redirectUris, requestedRedirectUri, "")).isEmpty();
+        assertThat(UaaUrlUtils.findMatchingRedirectUri(redirectUris, requestedRedirectUri, "/home")).isEqualTo("/home");
+    }
+
+    private static Stream<List<String>> redirectAllowlists() {
+        return Stream.of(null, List.of(), List.of("https://trusted.example.com/**"));
     }
 
     @ParameterizedTest
@@ -438,6 +454,11 @@ class UaaUrlUtilsTest {
                 incomingMaliciousRedirectUrl,
                 fallbackRedirectUrl
         )).isEqualTo(fallbackRedirectUrl);
+        assertThat(UaaUrlUtils.findMatchingRedirectUri(
+                allowedRedirectUrlGlobPatterns,
+                incomingMaliciousRedirectUrl,
+                null
+        )).isNull();
     }
 
     @Test

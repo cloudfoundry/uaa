@@ -42,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EmptySource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.opensaml.core.config.InitializationException;
@@ -81,6 +82,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -305,8 +307,9 @@ class OpenSaml5AuthenticationProviderUaaTests {
     }
 
     @Test
-    void relayRedirectIsSetForUrl() {
+    void relayRedirectIsSetForAllowlistedUrl() throws Exception {
         String redirectUrl = "https://www.cloudfoundry.org";
+        identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().setWhitelist(List.of(redirectUrl));
 
         Saml2AuthenticationToken authenticationToken = authenticationToken();
         AbstractSaml2AuthenticationRequest mockAuthenticationRequest = authenticationToken.getAuthenticationRequest();
@@ -318,6 +321,31 @@ class OpenSaml5AuthenticationProviderUaaTests {
                         RequestAttributes.SCOPE_REQUEST))
                 .isEqualTo(redirectUrl);
         assertThat(uaaAuthentication.getAuthContextClassRef()).contains(AuthnContext.PASSWORD_AUTHN_CTX);
+
+        var request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
+        var response = new MockHttpServletResponse();
+        new UaaSavedRequestAwareAuthenticationSuccessHandler().onAuthenticationSuccess(request, response, uaaAuthentication);
+        assertThat(response.getRedirectedUrl()).isEqualTo(redirectUrl);
+    }
+
+    @ParameterizedTest
+    @MethodSource("redirectAllowlists")
+    void relayRedirectRejectsUnlistedUrl(List<String> whitelist) throws Exception {
+        identityZoneManager.getCurrentIdentityZone().getConfig().getLinks().getLogout().setWhitelist(whitelist);
+        Saml2AuthenticationToken authenticationToken = authenticationToken();
+        when(authenticationToken.getAuthenticationRequest().getRelayState()).thenReturn("https://attacker.example/phishing");
+
+        UaaAuthentication authentication = authenticate(authenticationToken);
+
+        var request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
+        assertThat(request.getAttribute(UaaSavedRequestAwareAuthenticationSuccessHandler.URI_OVERRIDE_ATTRIBUTE)).isNull();
+        var response = new MockHttpServletResponse();
+        new UaaSavedRequestAwareAuthenticationSuccessHandler().onAuthenticationSuccess(request, response, authentication);
+        assertThat(response.getRedirectedUrl()).isEqualTo("/");
+    }
+
+    private static Stream<List<String>> redirectAllowlists() {
+        return Stream.of(null, List.of(), List.of("https://trusted.example.com/**"));
     }
 
     @Test
