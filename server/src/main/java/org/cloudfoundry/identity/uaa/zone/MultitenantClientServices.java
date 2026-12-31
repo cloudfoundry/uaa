@@ -1,6 +1,7 @@
 package org.cloudfoundry.identity.uaa.zone;
 
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientRegistrationService;
 import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
 import org.cloudfoundry.identity.uaa.provider.ClientRegistrationException;
@@ -34,6 +35,10 @@ interface MultitenantClientDetailsService extends ClientDetailsService {
 }
 
 interface MultitenantClientSecretService {
+
+    List<ClientSecretMetadata> getClientSecretMetadata(String clientId, String zoneId) throws NoSuchClientException;
+
+    void replaceClientSecrets(String clientId, List<String> secrets, String zoneId) throws NoSuchClientException;
 
     void addClientSecret(String clientId, String newSecret, String zoneId) throws NoSuchClientException;
 

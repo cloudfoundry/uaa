@@ -25,6 +25,7 @@ import org.cloudfoundry.identity.uaa.oauth.client.ClientDetailsModification;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtChangeRequest;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtActionResult;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.oauth.client.SecretChangeRequest;
 import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
 import org.cloudfoundry.identity.uaa.provider.NoSuchClientException;
@@ -520,6 +521,12 @@ public class ClientAdminEndpoints implements ApplicationEventPublisherAware {
             throw new UaaException("Invalid attributes: [" + HtmlUtils.htmlEscape(attributesCommaSeparated) + "]",
                     HttpStatus.BAD_REQUEST.value());
         }
+    }
+
+    @GetMapping("/oauth/clients/{client_id}/secret")
+    @ResponseBody
+    public List<ClientSecretMetadata> getClientSecretMetadata(@PathVariable String client_id) {
+        return clientRegistrationService.getClientSecretMetadata(client_id, identityZoneManager.getCurrentIdentityZoneId());
     }
 
     @PutMapping("/oauth/clients/{client_id}/secret")

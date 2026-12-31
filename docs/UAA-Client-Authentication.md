@@ -37,6 +37,49 @@ Missing or mismatched CSRF tokens result in HTTP 403. Prefer the bearer header i
 in request parameters. Read-only requests do not require a CSRF token, but still require OAuth2 authentication.
 The CSRF token alone never authorizes a request.
 
+## Client-secret rotation metadata
+
+`GET /oauth/clients/{client_id}/secret` returns metadata for each active client secret in the current identity zone.
+Send a bearer token with `clients.read`, `clients.admin`, or the appropriate zone/UAA admin authority.
+The response contains no secrets or password hashes:
+
+```json
+[
+  {"id": "4e5aafc0-9b09-4f82-8a32-877f94cd9aaf", "activated_at": null},
+  {"id": "4f9326b1-0682-44a5-9bea-e5e9dd2b13eb", "activated_at": 1797508800000}
+]
+```
+
+Each `id` is an opaque identifier, stable while that secret remains active. `activated_at` is its activation time
+in Unix epoch milliseconds. Secrets created before metadata tracking have an explicit `null` activation time;
+UAA assigns and persists their identifiers on first inspection or rotation, without guessing their age.
+A client with no secret returns `[]`. The array length gives the active secret count (up to two).
+
+Metadata follows the existing `PUT /oauth/clients/{client_id}/secret` rotation operations:
+
+* `ADD` retains the existing entry and appends a new one with a new identifier. A different secret gets a new activation
+  time; a duplicate inherits the existing activation time, including `null` when the age is unknown.
+* `DELETE` removes the first entry and keeps the second entry's identifier and activation time.
+* `UPDATE` replaces the active secrets with one new entry. If the supplied secret is already active, its existing
+  identifier and activation time are retained.
+
+The same tracking applies to client creation (including `secondary_client_secret`), bootstrap, and batch secret changes.
+Bootstrap replacements of a configured secret pair are atomic; either retained secret keeps its identifier and age,
+including when the pair is reordered.
+Duplicate values keep distinct identifiers but share the earliest activation time among matching active secrets.
+If any matching active secret has an unknown age, the shared activation time remains `null`. This also applies when
+replacing a single secret with a duplicate pair, so deleting the original entry cannot make the credential appear younger.
+Unrelated client updates do not change secret metadata. Metadata cannot be supplied or overwritten through the API;
+identifiers are neither authentication credentials nor delete selectors. Client `lastModified` describes client
+configuration changes, not credential age; use `activated_at` to decide when to rotate.
+
+Secret hashes and metadata are stored atomically. Concurrent changes retry against the current state; after five
+conflicts UAA returns HTTP 409, and the caller can retry. A read is a snapshot; another request can rotate secrets
+after it completes. An unknown client returns HTTP 404, and insufficient scope returns HTTP 403.
+Batch transactions lock the current secret state until commit or rollback, including with MySQL's default
+repeatable-read isolation.
+During a rolling upgrade, changes made by older nodes have unknown activation times; retained hashes keep their metadata.
+
 ## New methods
 
 The new methods are based on asymmetric trust relation, so that the keys are divided into a private and a public one.

@@ -2,6 +2,7 @@ package org.cloudfoundry.identity.uaa.zone;
 
 import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
 import org.cloudfoundry.identity.uaa.provider.ClientRegistrationException;
 import org.cloudfoundry.identity.uaa.provider.NoSuchClientException;
@@ -37,6 +38,16 @@ public class InMemoryMultitenantClientServices extends MultitenantClientServices
 
     public void clear() {
         services.clear();
+    }
+
+    @Override
+    public List<ClientSecretMetadata> getClientSecretMetadata(String clientId, String zoneId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void replaceClientSecrets(String clientId, List<String> secrets, String zoneId) {
+        throw new UnsupportedOperationException();
     }
 
     @Override

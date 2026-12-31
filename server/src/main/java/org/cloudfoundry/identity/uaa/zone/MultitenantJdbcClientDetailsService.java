@@ -7,6 +7,7 @@ import org.cloudfoundry.identity.uaa.client.UaaClientDetails;
 import org.cloudfoundry.identity.uaa.client.ClientJwtConfiguration;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientConstants;
 import org.cloudfoundry.identity.uaa.oauth.client.ClientJwtCredential;
+import org.cloudfoundry.identity.uaa.oauth.client.ClientSecretMetadata;
 import org.cloudfoundry.identity.uaa.oauth.common.util.DefaultJdbcListFactory;
 import org.cloudfoundry.identity.uaa.oauth.common.util.JdbcListFactory;
 import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
@@ -35,6 +36,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.cloudfoundry.identity.uaa.oauth.common.exceptions.InvalidClientException;
 import org.cloudfoundry.identity.uaa.oauth.provider.ClientDetails;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
@@ -43,6 +45,8 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -52,6 +56,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import static java.util.Collections.emptySet;
 import static org.cloudfoundry.identity.uaa.oauth.client.ClientConstants.REQUIRED_USER_GROUPS;
@@ -95,7 +102,7 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     private static final String DEFAULT_INSERT_STATEMENT =
             "insert into oauth_client_details (" + CLIENT_FIELDS
-                    + ", client_id, identity_zone_id, created_by) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+                    + ", client_id, identity_zone_id, created_by, client_secret_metadata) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
     private static final String BASE_UPDATE_STATEMENT =
             "update oauth_client_details set ";
@@ -104,8 +111,21 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
             BASE_UPDATE_STATEMENT + CLIENT_FIELDS_FOR_UPDATE.replace(", ", "=?, ")
                     + "=? where client_id = ? and identity_zone_id = ?";
 
-    private static final String DEFAULT_UPDATE_SECRET_STATEMENT =
-            BASE_UPDATE_STATEMENT + "client_secret = ? where client_id = ? and identity_zone_id = ?";
+    // The version also serializes concurrent legacy-ID initialization; the hash comparison covers older writers
+    // that do not advance the version. MySQL needs a byte-exact comparison of bcrypt hashes.
+    private static final String UPDATE_CLIENT_SECRETS_STATEMENT = """
+            update oauth_client_details set client_secret = ?, client_secret_metadata = ?, secret_version = secret_version + 1
+            where client_id = ? and identity_zone_id = ? and secret_version = ?
+            and client_secret is not distinct from ?""";
+
+    private static final String UPDATE_CLIENT_SECRETS_HSQLDB_STATEMENT =
+            UPDATE_CLIENT_SECRETS_STATEMENT.replace("from ?", "from cast(? as varchar(256))");
+
+    private static final String UPDATE_CLIENT_SECRETS_MYSQL_STATEMENT =
+            UPDATE_CLIENT_SECRETS_STATEMENT.replace("client_secret is not distinct from ?",
+                    "cast(convert(client_secret using utf8mb4) as binary) <=> cast(convert(? using utf8mb4) as binary)");
+
+    private static final int MAX_SECRET_UPDATE_ATTEMPTS = 5;
 
     private static final String DEFAULT_UPDATE_CLIENT_JWT_CONFIG_STATEMENT =
             BASE_UPDATE_STATEMENT + "client_jwt_config = ? where client_id = ? and identity_zone_id = ?";
@@ -163,6 +183,8 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
     // Chosen on first use by the database, see updateUnchangedClientJwtStateStatement().
     private volatile String cachedUpdateUnchangedClientJwtStateStatement;
 
+    private volatile String cachedUpdateClientSecretsStatement;
+
     public MultitenantJdbcClientDetailsService(
             final NamedParameterJdbcTemplate jdbcTemplate,
             final IdentityZoneManager identityZoneManager,
@@ -209,9 +231,60 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     @Override
     public void updateClientSecret(String clientId, String secret, String zoneId) throws NoSuchClientException {
-        int count = jdbcTemplate.update(DEFAULT_UPDATE_SECRET_STATEMENT, secret != null ? passwordEncoder.encode(secret) : null, clientId, zoneId);
-        if (count != 1) {
-            throw new NoSuchClientException(NO_CLIENT_FOUND_WITH_ID + clientId);
+        replaceClientSecrets(clientId, secret == null ? List.of() : List.of(secret), zoneId);
+    }
+
+    @Override
+    public void replaceClientSecrets(String clientId, List<String> secrets, String zoneId) throws NoSuchClientException {
+        if (secrets.size() > 2) {
+            throw new InvalidClientDetailsException("client cannot have more than two secrets.");
+        }
+        List<String> encoded = secrets.stream().map(passwordEncoder::encode).toList();
+        updateClientSecrets(clientId, zoneId, existing -> {
+            List<StoredClientSecret> remaining = new ArrayList<>(existing);
+            List<StoredClientSecret> result = new ArrayList<>();
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < secrets.size(); i++) {
+                List<StoredClientSecret> matching = matchingActiveSecrets(secrets.get(i), existing);
+                // Retain each ID at most once, but share the history of all entries matching the secret value.
+                StoredClientSecret retained = matching.stream()
+                        .filter(remaining::contains)
+                        .findFirst().orElse(null);
+                Long activatedAt = earliestActivationTime(matching, now);
+                result.add(retained == null ? newStoredSecret(encoded.get(i), activatedAt) :
+                        new StoredClientSecret(encoded.get(i), new ClientSecretMetadata(retained.metadata().id(), activatedAt)));
+                remaining.remove(retained);
+            }
+            return result;
+        });
+    }
+
+    private List<StoredClientSecret> matchingActiveSecrets(String secret, List<StoredClientSecret> existing) {
+        return existing.stream().filter(value -> matchesActiveSecret(secret, value.encodedSecret())).toList();
+    }
+
+    private static Long earliestActivationTime(List<StoredClientSecret> matching, long now) {
+        if (matching.isEmpty()) {
+            return now;
+        }
+        long earliest = Long.MAX_VALUE;
+        for (StoredClientSecret secret : matching) {
+            Long activatedAt = secret.metadata().activatedAt();
+            if (activatedAt == null) {
+                // An unknown age must not become known just because the same value is submitted again.
+                return null;
+            }
+            earliest = Math.min(earliest, activatedAt);
+        }
+        return earliest;
+    }
+
+    private boolean matchesActiveSecret(String secret, String encoded) {
+        try {
+            return passwordEncoder.matches(secret, encoded);
+        } catch (IllegalArgumentException _) {
+            // An administrator must still be able to replace an unusable stored credential.
+            return false;
         }
     }
 
@@ -246,14 +319,17 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     private Object[] getInsertClientDetailsFields(ClientDetails clientDetails, String zoneId) {
         Object[] fieldValues = getClientRowFieldValues(clientDetails, zoneId);
-        Object[] clientDetailFieldsForUpdate = new Object[fieldValues.length + 3];
+        Object[] clientDetailFieldsForUpdate = new Object[fieldValues.length + 4];
         System.arraycopy(fieldValues, 0, clientDetailFieldsForUpdate, 2, fieldValues.length);
         clientDetailFieldsForUpdate[0] =
                 clientDetails.getClientSecret() != null ?
                         passwordEncoder.encode(clientDetails.getClientSecret()) :
                         null;
         clientDetailFieldsForUpdate[1] = clientDetails instanceof UaaClientDetails ucd ? ucd.getClientJwtConfig() : null;
-        clientDetailFieldsForUpdate[clientDetailFieldsForUpdate.length - 1] = getUserId();
+        clientDetailFieldsForUpdate[clientDetailFieldsForUpdate.length - 2] = getUserId();
+        String encoded = (String) clientDetailFieldsForUpdate[0];
+        clientDetailFieldsForUpdate[clientDetailFieldsForUpdate.length - 1] = JsonUtils.writeValueAsString(
+                encoded == null ? List.of() : List.of(newStoredSecret(encoded, System.currentTimeMillis())));
         return clientDetailFieldsForUpdate;
     }
 
@@ -391,25 +467,114 @@ public class MultitenantJdbcClientDetailsService extends MultitenantClientServic
 
     @Override
     public void addClientSecret(String clientId, String newSecret, String zoneId) throws NoSuchClientException {
-        ClientDetails clientDetails = loadClientByClientId(clientId, zoneId);
         String encodedNewSecret = passwordEncoder.encode(newSecret);
-        StringBuilder newSecretBuilder = new StringBuilder()
-                .append(clientDetails.getClientSecret() == null ? "" : clientDetails.getClientSecret() + " ")
-                .append(encodedNewSecret);
-        int count = jdbcTemplate.update(DEFAULT_UPDATE_SECRET_STATEMENT, newSecretBuilder.toString(), clientId, zoneId);
-        if (count != 1) {
-            throw new NoSuchClientException(NO_CLIENT_FOUND_WITH_ID + clientId);
-        }
+        updateClientSecrets(clientId, zoneId, existing -> {
+            if (existing.size() >= 2) {
+                throw new InvalidClientDetailsException("client already has two secrets.");
+            }
+            List<StoredClientSecret> result = new ArrayList<>(existing);
+            result.add(newStoredSecret(encodedNewSecret,
+                    earliestActivationTime(matchingActiveSecrets(newSecret, existing), System.currentTimeMillis())));
+            return result;
+        });
     }
 
     @Override
     public void deleteClientSecret(String clientId, String zoneId) throws NoSuchClientException {
-        ClientDetails clientDetails = loadClientByClientId(clientId, zoneId);
-        String clientSecret = clientDetails.getClientSecret().split(" ")[1];
-        int count = jdbcTemplate.update(DEFAULT_UPDATE_SECRET_STATEMENT, clientSecret, clientId, zoneId);
-        if (count != 1) {
-            throw new NoSuchClientException("Unable to update client with " + clientId);
+        updateClientSecrets(clientId, zoneId, existing -> {
+            if (existing.size() != 2) {
+                throw new InvalidClientDetailsException("client secret is either empty or client has only one secret.");
+            }
+            return List.of(existing.get(1));
+        });
+    }
+
+    @Override
+    public List<ClientSecretMetadata> getClientSecretMetadata(String clientId, String zoneId) {
+        return updateClientSecrets(clientId, zoneId, UnaryOperator.identity());
+    }
+
+    private static StoredClientSecret newStoredSecret(String encoded, Long activatedAt) {
+        return new StoredClientSecret(encoded, new ClientSecretMetadata(UUID.randomUUID().toString(), activatedAt));
+    }
+
+    // Kept separate from the public DTO: encoded secrets must never be returned by the API.
+    private record StoredClientSecret(String encodedSecret, ClientSecretMetadata metadata) {
+    }
+
+    private record ClientSecretState(String encodedSecrets, String metadata, long version) {
+        List<StoredClientSecret> activeSecrets() {
+            List<StoredClientSecret> stored = metadata == null ? new ArrayList<>() :
+                    new ArrayList<>(JsonUtils.readValue(metadata, new TypeReference<List<StoredClientSecret>>() { }));
+            if (!StringUtils.hasLength(encodedSecrets)) {
+                return List.of();
+            }
+            // Older nodes can change secrets without updating metadata. Match by the stored hash, not position,
+            // so deleting the first secret keeps the second one's identity and age even across a rolling upgrade.
+            return Arrays.stream(encodedSecrets.split(" "))
+                    .map(encoded -> takeMatchingSecret(encoded, stored))
+                    .toList();
         }
+
+        private static StoredClientSecret takeMatchingSecret(String encoded, List<StoredClientSecret> stored) {
+            for (int i = 0; i < stored.size(); i++) {
+                if (withoutBcryptPrefix(encoded).equals(withoutBcryptPrefix(stored.get(i).encodedSecret()))) {
+                    return new StoredClientSecret(encoded, stored.remove(i).metadata());
+                }
+            }
+            return newStoredSecret(encoded, null);
+        }
+
+        private static String withoutBcryptPrefix(String encoded) {
+            // Bootstrap can add this encoder marker without changing the credential itself.
+            return encoded.startsWith("{bcrypt}") ? encoded.substring("{bcrypt}".length()) : encoded;
+        }
+    }
+
+    private List<ClientSecretMetadata> updateClientSecrets(String clientId, String zoneId,
+            UnaryOperator<List<StoredClientSecret>> change) {
+        // MySQL's default REPEATABLE_READ can otherwise keep returning a stale snapshot in batch transactions.
+        // A locking read sees the current row and holds it until the caller commits or rolls back.
+        String select = """
+                select client_secret, client_secret_metadata, secret_version from oauth_client_details
+                where client_id = ? and identity_zone_id = ?"""
+                + (TransactionSynchronizationManager.isActualTransactionActive() ? " for update" : "");
+        for (int attempt = 0; attempt < MAX_SECRET_UPDATE_ATTEMPTS; attempt++) {
+            ClientSecretState state;
+            try {
+                state = jdbcTemplate.queryForObject(select,
+                        (rs, _) -> new ClientSecretState(rs.getString(1), rs.getString(2), rs.getLong(3)), clientId, zoneId);
+            } catch (EmptyResultDataAccessException _) {
+                throw new NoSuchClientException("No client with requested id: " + clientId);
+            }
+            List<StoredClientSecret> active = state.activeSecrets();
+            List<StoredClientSecret> result = change.apply(active);
+            String encoded = result.equals(active) ? state.encodedSecrets() : result.isEmpty() ? null :
+                    result.stream().map(StoredClientSecret::encodedSecret).collect(Collectors.joining(" "));
+            String metadata = JsonUtils.writeValueAsString(result);
+            if ((Objects.equals(encoded, state.encodedSecrets()) && metadata.equals(state.metadata()))
+                    || jdbcTemplate.update(updateClientSecretsStatement(), encoded, metadata,
+                            clientId, zoneId, state.version(), state.encodedSecrets()) == 1) {
+                return result.stream().map(StoredClientSecret::metadata).toList();
+            }
+        }
+        throw new OptimisticLockingFailureException("Client secrets changed concurrently; retry the request");
+    }
+
+    private String updateClientSecretsStatement() {
+        if (cachedUpdateClientSecretsStatement == null) {
+            try {
+                String database = JdbcUtils.extractDatabaseMetaData(jdbcTemplate.getDataSource(), DatabaseMetaData::getDatabaseProductName);
+                cachedUpdateClientSecretsStatement = switch (database) {
+                    case "MySQL", "MariaDB" -> UPDATE_CLIENT_SECRETS_MYSQL_STATEMENT;
+                    case "HSQL Database Engine" -> UPDATE_CLIENT_SECRETS_HSQLDB_STATEMENT;
+                    default -> UPDATE_CLIENT_SECRETS_STATEMENT;
+                };
+            } catch (MetaDataAccessException e) {
+                throw new DataAccessResourceFailureException("Could not determine the database product", e);
+            }
+        }
+        return cachedUpdateClientSecretsStatement;
     }
 
     @Override

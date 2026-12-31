@@ -1,5 +1,7 @@
 package org.cloudfoundry.identity.uaa.client;
 
+import org.cloudfoundry.identity.uaa.provider.ClientAlreadyExistsException;
+import org.cloudfoundry.identity.uaa.zone.IdentityZone;
 import org.cloudfoundry.identity.uaa.zone.MultitenantClientServices;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,9 +16,13 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ClientAdminBootstrapMultipleSecretsTest {
@@ -47,6 +53,13 @@ class ClientAdminBootstrapMultipleSecretsTest {
             verifyClient.setClientSecret(invocation.getArgument(1));
             return null;
         }).when(clientRegistrationService).updateClientSecret(anyString(), anyString(), anyString());
+
+        doAnswer(invocation -> {
+            List<String> secrets = invocation.getArgument(1);
+            verifyClient.setClientId(invocation.getArgument(0));
+            verifyClient.setClientSecret(String.join(" ", secrets));
+            return null;
+        }).when(clientRegistrationService).replaceClientSecrets(anyString(), anyList(), anyString());
 
         doAnswer(invocation -> {
             verifyClient = invocation.getArgument(0);
@@ -103,13 +116,13 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientOneSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientOneSecret();
     }
 
     @Test
     void updateTwoSecretClientOneSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientOneSecret();
     }
 
@@ -123,13 +136,13 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientOneNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientOneNullSecret();
     }
 
     @Test
     void updateTwoSecretClientOneNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientOneNullSecret();
     }
 
@@ -143,14 +156,16 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientTwoSecrets() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientTwoSecrets();
+        assertSecretsReplaced(password1, password2);
     }
 
     @Test
     void updateTwoSecretClientTwoSecrets() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientTwoSecrets();
+        assertSecretsReplaced(password1, password2);
     }
 
     // Test two passwords, first null
@@ -163,14 +178,16 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientFirstNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientFirstNullSecret();
+        assertSecretsReplaced("", password2);
     }
 
     @Test
     void updateTwoSecretClientFirstNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientFirstNullSecret();
+        assertSecretsReplaced("", password2);
     }
 
     // Test two passwords, second null
@@ -183,14 +200,16 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientSecondNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientSecondNullSecret();
+        assertSecretsReplaced(password1, "");
     }
 
     @Test
     void updateTwoSecretClientSecondNullSecret() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientSecondNullSecret();
+        assertSecretsReplaced(password1, "");
     }
 
     // Test two secrets, both nulls
@@ -203,14 +222,16 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientBothNullSecrets() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientBothNullSecrets();
+        assertSecretsReplaced("", "");
     }
 
     @Test
     void updateTwoSecretClientBothNullSecrets() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientBothNullSecrets();
+        assertSecretsReplaced("", "");
     }
 
     // Test empty password list
@@ -224,13 +245,13 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOnePasswordClientEmptyPasswordList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientEmptyPasswordList();
     }
 
     @Test
     void updateTwoPasswordClientEmptyPasswordList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientEmptyPasswordList();
     }
 
@@ -244,13 +265,13 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientSingletonPasswordList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientSingletonPasswordList();
     }
 
     @Test
     void updateTwoSecretClientSingletonPasswordList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientSingletonPasswordList();
     }
 
@@ -264,14 +285,26 @@ class ClientAdminBootstrapMultipleSecretsTest {
 
     @Test
     void updateOneSecretClientSingletonNullList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(oneSecretClient);
+        mockExistingClient(oneSecretClient);
         newClientSingletonNullList();
     }
 
     @Test
     void updateTwoSecretClientSingletonNullList() {
-        when(clientRegistrationService.loadClientByClientId(any(), any())).thenReturn(twoSecretClient);
+        mockExistingClient(twoSecretClient);
         newClientSingletonNullList();
+    }
+
+    private void mockExistingClient(UaaClientDetails client) {
+        when(clientRegistrationService.loadClientByClientId(clientId, IdentityZone.getUaaZoneId())).thenReturn(client);
+        doThrow(new ClientAlreadyExistsException(clientId))
+                .when(clientRegistrationService).addClientDetails(any(), anyString());
+    }
+
+    private void assertSecretsReplaced(String firstSecret, String secondSecret) {
+        verify(clientRegistrationService).replaceClientSecrets(clientId, List.of(firstSecret, secondSecret), IdentityZone.getUaaZoneId());
+        verify(clientRegistrationService, never()).updateClientSecret(any(), any(), any());
+        verify(clientRegistrationService, never()).addClientSecret(any(), any(), any());
     }
 
     private void assertClient(String password) {
