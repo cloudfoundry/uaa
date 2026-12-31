@@ -8,9 +8,12 @@ import org.cloudfoundry.identity.uaa.saml.SamlKey;
 import org.cloudfoundry.identity.uaa.scim.ScimGroup;
 import org.cloudfoundry.identity.uaa.scim.ScimGroupProvisioning;
 import org.cloudfoundry.identity.uaa.util.AlphanumericRandomValueStringGenerator;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -19,6 +22,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.validation.BindingResult;
 
 import java.util.List;
@@ -30,9 +35,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
 
 @ExtendWith(PollutionPreventionExtension.class)
 @ExtendWith(MockitoExtension.class)
@@ -61,6 +70,71 @@ class IdentityZoneEndpointsTests {
     @BeforeEach
     void setUp() {
         endpoints.setApplicationEventPublisher(mockApplicationEventPublisher);
+    }
+
+    @AfterEach
+    void tearDown() {
+        IdentityZoneHolder.clear();
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void retrievesFullListWithoutPaginationParameters() throws Exception {
+        standaloneSetup(endpoints).build()
+                .perform(get("/identity-zones"))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityZoneProvisioning).retrieveAll();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"count=", "startIndex=", "startIndex=&count="})
+    void retrievesDefaultPageForEmptyPaginationParameters(String query) throws Exception {
+        standaloneSetup(endpoints).build()
+                .perform(get("/identity-zones?" + query))
+                .andExpect(status().isOk());
+
+        verify(mockIdentityZoneProvisioning).retrievePage(0, 100);
+        verify(mockIdentityZoneProvisioning, never()).retrieveAll();
+    }
+
+    @Test
+    void retrievesRequestedPageAndRedactsKeys() {
+        IdentityZone zone = createZone();
+        when(mockIdentityZoneProvisioning.retrievePage(4, 2)).thenReturn(List.of(zone));
+
+        var response = endpoints.getIdentityZones("5", "2");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsExactly(zone);
+        assertThat(zone.getConfig().getSamlConfig().getPrivateKey()).isNull();
+        assertThat(zone.getConfig().getSamlConfig().getPrivateKeyPassword()).isNull();
+        verify(mockIdentityZoneProvisioning, never()).retrieveAll();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"startIndex=0", "count=0", "count=501", "count=invalid", "startIndex=2147483648"})
+    void rejectsInvalidPagination(String query) throws Exception {
+        standaloneSetup(endpoints).build()
+                .perform(get("/identity-zones?" + query))
+                .andExpect(status().isBadRequest());
+
+        verify(mockIdentityZoneProvisioning, never()).retrieveAll();
+    }
+
+    @Test
+    void pagesOnlyWithinTheCurrentTenant() {
+        IdentityZone zone = createZone();
+        IdentityZoneHolder.set(zone);
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("reader", null, "zones." + zone.getId() + ".read"));
+        when(mockIdentityZoneProvisioning.retrieveIgnoreActiveFlag(zone.getId())).thenReturn(zone);
+
+        assertThat(endpoints.getIdentityZones("1", "10").getBody()).containsExactly(zone);
+        assertThat(zone.getConfig().getSamlConfig()).isNull();
+        assertThat(zone.getConfig().getTokenPolicy()).isNull();
+        assertThat(endpoints.getIdentityZones("2", "10").getBody()).isEmpty();
+        verify(mockIdentityZoneProvisioning, never()).retrieveAll();
+        verify(mockIdentityZoneProvisioning, never()).retrievePage(Mockito.anyInt(), Mockito.anyInt());
     }
 
     @Test

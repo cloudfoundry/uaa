@@ -1029,7 +1029,14 @@ List Identity Zones: ``GET /identity-zones``
 ==============  ===========================================================================
 Request         ``GET /identity-zones``
 Request Header  Authorization: Bearer Token containing ``zones.read`` or ``zones.<zone id>.admin``
-Response code   ``200 OK``
+Parameters      ``startIndex`` (optional): one-based starting index, defaults to 1.
+
+                ``count`` (optional): page size from 1 through 500, defaults to 100.
+
+                Providing either parameter enables pagination in zone ID order. Empty or omitted
+                values use their defaults. Omit both parameters for the existing unpaged response.
+                Pagination applies only to zones visible to the caller.
+Response code   ``200 OK`` or ``400 Bad Request`` for invalid pagination values
 Response body   *example* ::
 
                   HTTP/1.1 200 OK

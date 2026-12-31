@@ -48,8 +48,10 @@ import static org.springframework.restdocs.payload.PayloadDocumentation.requestF
 import static org.springframework.restdocs.payload.PayloadDocumentation.responseFields;
 import static org.springframework.restdocs.request.RequestDocumentation.parameterWithName;
 import static org.springframework.restdocs.request.RequestDocumentation.pathParameters;
+import static org.springframework.restdocs.request.RequestDocumentation.queryParameters;
 import static org.springframework.restdocs.snippet.Attributes.key;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class IdentityZoneEndpointDocs extends EndpointDocs {
@@ -504,8 +506,32 @@ class IdentityZoneEndpointDocs extends EndpointDocs {
                                 IDENTITY_ZONE_ID_HEADER,
                                 IDENTITY_ZONE_SUBDOMAIN_HEADER
                         ),
+                        queryParameters(
+                                parameterWithName("startIndex").description("One-based starting index in zone ID order. If either pagination parameter is supplied, omitted or empty values use their defaults. Omit both to return the full visible list. Values below 1 or non-integers return HTTP 400.").optional(),
+                                parameterWithName("count").description("Number of visible zones per page, from 1 through 500. Invalid values return HTTP 400.").optional()
+                        ),
                         responseFields
                 ));
+    }
+
+    @Test
+    void getIdentityZonesWithPagination() throws Exception {
+        createIdentityZoneHelper("twiglet-page-1");
+        createIdentityZoneHelper("twiglet-page-2");
+        String token = testClient.getClientCredentialsOAuthAccessToken("identity", "identitysecret", "zones.read");
+
+        mockMvc.perform(get("/identity-zones")
+                        .param("startIndex", "2")
+                        .param("count", "1")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andDo(document("{ClassName}/{methodName}", preprocessResponse(prettyPrint())));
+
+        mockMvc.perform(get("/identity-zones")
+                        .param("count", "501")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
