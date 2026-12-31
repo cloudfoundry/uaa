@@ -1125,6 +1125,47 @@ _Response Headers_
 
 <%= render('LogoutInfoEndpointDocs/logout/response-headers.md') %>
 
+## Session pages
+
+A browser application can find out whether the user who is signed in at the UAA has changed, without a redirect, by loading a page of the UAA in a hidden iframe and sending it messages with `postMessage`. There are two pages:
+
+* `GET /session_management` implements the iframe of [OpenID Connect Session Management](https://openid.net/specs/openid-connect-session-1_0.html#OPiframe). It is the page that the uaa-singular library loads.
+* `GET /session` is the page of the original version of that library.
+
+Neither page requires authentication. They compare the signed in user, read from the `Current-User` cookie, with the user that a message of the framing page refers to, and answer `unchanged` or `changed`. They do this only for a sender whose origin is `messageOrigin` and whose message names `clientId`; other messages get `error` or no answer.
+
+Both parameters are required. A page is served only when `messageOrigin` is the origin of one of the redirect URIs that are registered for the client `clientId` in the identity zone of the request: the same scheme, host and port. The comparison ignores the case of the scheme and the host and the default port of the scheme (80 for `http`, 443 for `https`). A wildcard in the host of a registered redirect URI does not match any origin.
+
+Every other request gets `400 Bad Request` and no page, with the same answer in each case: an unknown client, a client without redirect URIs, a `messageOrigin` that is not the origin of a registered redirect URI, and a `messageOrigin` that is not an origin at all, such as `null`, `file://` or a URL with a path. To have the pages served, register the origin of the application as a redirect URI of its client, for example `https://app.example.com/**`.
+
+_Session management page_
+
+<%= render('SessionEndpointDocs/sessionManagement/curl-request.md') %>
+<%= render('SessionEndpointDocs/sessionManagement/http-request.md') %>
+<%= render('SessionEndpointDocs/sessionManagement/http-response.md') %>
+
+_Session page of the original version of the library_
+
+<%= render('SessionEndpointDocs/session/curl-request.md') %>
+<%= render('SessionEndpointDocs/session/http-request.md') %>
+<%= render('SessionEndpointDocs/session/http-response.md') %>
+
+_Request Parameters_
+
+<%= render('SessionEndpointDocs/sessionManagement/query-parameters.md') %>
+
+_Origin that is not registered_
+
+<%= render('SessionEndpointDocs/originThatIsNotRegistered/curl-request.md') %>
+<%= render('SessionEndpointDocs/originThatIsNotRegistered/http-request.md') %>
+<%= render('SessionEndpointDocs/originThatIsNotRegistered/http-response.md') %>
+
+_Error Codes_
+
+| Error Code | Description                                                                                                                      |
+|------------|----------------------------------------------------------------------------------------------------------------------------------|
+| 400        | Bad Request - Unknown client, client without redirect URIs, or `messageOrigin` is not the origin of a registered redirect URI    |
+
 # Identity Zones
 
 The UAA supports multi tenancy. This is referred to as **identity zones**. An identity zone is accessed through a unique subdomain. If the standard UAA responds to [https://uaa.10.244.0.34.xip.io](https://uaa.10.244.0.34.xip.io) a zone on this UAA would be accessed through [https://testzone1.uaa.10.244.0.34.xip.io](https://testzone1.uaa.10.244.0.34.xip.io)
